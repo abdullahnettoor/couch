@@ -72,6 +72,13 @@ const fake = vi.hoisted(() => {
     getZoomFactor() {
       return 1;
     }
+    /** Chromium's window.open policy hook. */
+    windowOpenHandler: ((details: { url: string }) => { action: string } | null) | null = null;
+    setWindowOpenHandler(
+      handler: ((details: { url: string }) => { action: string } | null) | null,
+    ) {
+      this.windowOpenHandler = handler;
+    }
     setAudioMuted() {}
     css: string[] = [];
     async insertCSS(css: string) {
@@ -192,6 +199,11 @@ function electronRig(description: WebAppDescription): HostRig {
     installed: () => readFileSync(fake.preloadFiles.at(-1)!, "utf8"),
     hidesScrollbars: () => contents.css.some((c) => c.includes("scrollbar-width")),
     pageMouseDown: () => contents.emit("before-mouse-event", {}, { type: "mouseDown" }),
+    openPopup: (url) => {
+      // No hook installed = Chromium's default: a new window would open.
+      if (!contents.windowOpenHandler) return true;
+      return contents.windowOpenHandler({ url })?.action !== "deny";
+    },
     couchSend: (message, frame = { main: true, origin: "https://www.netflix.com" }) => {
       const sandbox: any = {
         console: {

@@ -199,6 +199,8 @@ export interface Ports {
 export type Source = RemoteId | "screen";
 
 const TOAST_MS = 3000;
+/** The toast shown when strict blocking suppresses a `window.open` popup (ADR 0003). */
+export const POPUP_BLOCKED_TOAST = "Popup blocked";
 const IDLE_DISPLAY_MS = 30 * 60_000;
 const OVERLAY_MS = 3000;
 const SAVE_EVERY_MS = 5000;
@@ -2237,6 +2239,10 @@ export class Core {
           this.#setView("home");
           this.#toast("Couldn't open that title");
         }
+        break;
+      case "popupBlocked":
+        // Strict blocking (ADR 0003): a window.open popup was suppressed; nothing opens, nothing is spoofed.
+        this.#toast(POPUP_BLOCKED_TOAST);
         break;
       case "searchOpened":
         if (

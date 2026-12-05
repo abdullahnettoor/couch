@@ -136,6 +136,7 @@ export class WebKitWebApp implements YouTube {
     lifecycle?: IdleLifecycle,
   ) {
     this.#desc = desc;
+    this.#guardOn = desc.strictBlocking === true;
     this.#bridge = bridge;
     this.#win = win;
     this.#store = store;
@@ -161,8 +162,8 @@ export class WebKitWebApp implements YouTube {
       {
         pollsRoute: false,
         guard: (on) => {
-          this.#guardOn = on;
-          this.#view?.setNavigationGuard(on);
+          this.#guardOn = on || desc.strictBlocking === true;
+          this.#view?.setNavigationGuard(this.#guardOn);
         },
       },
     );

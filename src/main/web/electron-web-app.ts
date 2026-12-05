@@ -203,6 +203,12 @@ export class ElectronWebApp implements YouTube {
     this.#identityApplied = false;
 
     const wc = this.#view.webContents;
+    // Strict popup blocking (always on; ADR 0003): every window.open / target=_blank popup is denied — no new
+    // window, no fake-window spoofing, no popup toggle; the household is told once per attempt.
+    wc.setWindowOpenHandler?.(() => {
+      this.#emit({ type: "popupBlocked" });
+      return { action: "deny" };
+    });
     // Isolated before any zoom: in the default mode Electron keeps a zoom per origin on disk, and it would leak to this page.
     wc.setZoomMode("isolated");
     this.#applyZoom();
@@ -373,6 +379,7 @@ export class ElectronWebApp implements YouTube {
       this.#ses.setPermissionCheckHandler(null);
     }
     this.#win.contentView.removeChildView(this.#view);
+    // The view is closed; no popup hook can fire afterwards, so nothing needs clearing.
     this.#view.webContents.close();
     this.#core.reset();
     this.#core.dispose();

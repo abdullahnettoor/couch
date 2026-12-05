@@ -82,6 +82,12 @@ export interface WebAppDescription {
   isOwnOrigin(origin: string): boolean;
   /** The App's session cancels every download (nothing is ever saved from inside it). */
   refuseDownloads?: boolean;
+  /**
+   * Strict blocking (always on for Added Web Apps; no toggle; ADR 0003): every `window.open` popup is denied,
+   * downloads are cancelled, and a top-frame move off the App's own https sites (an off-origin ad redirect,
+   * `data:`, `javascript:`, another host) is cancelled. No fake-window spoofing.
+   */
+  strictBlocking?: boolean;
   /** Present when the App takes typed search; without it the App has no typing. */
   search?: {
     isSearchUrl(url: string): boolean;
