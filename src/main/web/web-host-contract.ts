@@ -66,6 +66,7 @@ export const demoflixDescription: WebAppDescription = {
   preloads: [],
   addons: [],
   enabledAddons: [],
+  artworkHosts: [new URL(DEMOFLIX).hostname],
 };
 const netflix = contractDescription;
 const playing = { position: 12, duration: 3000, paused: false, title: "Test Pattern" };
