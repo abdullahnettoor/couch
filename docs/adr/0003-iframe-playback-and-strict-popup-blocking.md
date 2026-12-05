@@ -14,4 +14,4 @@ Added Web Apps probe HTML5 `<video>` elements across child `<iframe>`s (`webFram
 ## Consequences
 
 - `Now Playing` (play/pause, `currentTime` seek, `playbackRate` speed, `textTracks` subtitles) works across embedded iframe players, and **Continue watching** records playback when the watch URL differs from the App's home URL.
-- Popup-gated third-party mirror hosts that abort when `window.open` returns `null` will not play; Couch surfaces a brief *"Popup blocked"* toast so the household knows to switch servers/mirrors.
+- Popup-gated third-party mirror hosts that abort when `window.open` returns `null` will not play; Couch surfaces a brief _"Popup blocked"_ toast so the household knows to switch servers/mirrors.
