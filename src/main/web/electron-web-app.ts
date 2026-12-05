@@ -107,6 +107,7 @@ export class ElectronWebApp implements YouTube {
             .catch(() => {}),
         focus: () => this.#view.webContents.focus(),
         visible: () => this.#visible,
+        runFrames: (script) => this.#runFrames(script),
       },
       (event) => this.#emit(event),
       { pollsRoute: true },
@@ -564,6 +565,27 @@ export class ElectronWebApp implements YouTube {
     } finally {
       this.#sending = false;
     }
+  }
+
+  /**
+   * Runs `script` in every frame of the page (`webFrameMain.framesInSubtree`, the main frame and its
+   * children, cross-origin included), each frame's answer (or undefined when it throws or has none).
+   * Falls back to the main frame alone when no frame tree is available.
+   */
+  async #runFrames(script: string): Promise<unknown[]> {
+    const wc = this.#view.webContents;
+    const main = wc.mainFrame;
+    const frames = main?.framesInSubtree ?? [];
+    if (!main || frames.length === 0) {
+      try {
+        return [await wc.executeJavaScript(script)];
+      } catch {
+        return [undefined];
+      }
+    }
+    return Promise.all(
+      frames.map((frame) => frame.executeJavaScript(script).catch(() => undefined)),
+    );
   }
 
   scrollToTop(): void {

@@ -43,6 +43,28 @@ export const PAGE_MEDIA_FUNCTION = `function () {
  * played, once per registered name) and `couchOutsidePlayer()` (the playing audio the page never attached, else any, or null).
  * Put it at the top of a page script's function body.
  */
+/** A video narrower than this share of the window is a preview or thumbnail, not what is playing. */
+export const MAIN_VIDEO_SHARE = 0.4;
+
+/**
+ * The page's best playing `<video>` in *this* frame: loaded, has a length, at least `MAIN_VIDEO_SHARE`
+ * of the viewport, largest first. Nothing is seen across a cross-origin `<iframe>`; Couch runs this
+ * in each child frame. Script text; put it at the top of a page script.
+ */
+export const COUCH_BEST_VIDEO = `
+function couchBestVideo(){
+var area=(window.innerWidth||0)*(window.innerHeight||0);
+var list=document.querySelectorAll("video");
+var best=null,bestArea=0;
+for(var i=0;i<list.length;i++){var v=list[i];
+if(!(v.readyState>0)||!isFinite(v.duration)||!(v.duration>0))continue;
+var r=v.getBoundingClientRect();var a=r.width*r.height;
+if(a<area*${MAIN_VIDEO_SHARE}||a<=bestArea)continue;
+best=v;bestArea=a;}
+return best;
+}
+`;
+
 export const PAGE_MEDIA_LOOKUP = `
 function couchPageMedia(){
 var list=Array.prototype.slice.call(document.querySelectorAll('video,audio'));
@@ -65,5 +87,17 @@ if(!w)return;
 var key='__couchWatch_'+name;
 if(window[key]){var at=w.indexOf(window[key]);if(at>=0)w.splice(at,1)}
 window[key]=fn;w.push(fn);
+}
+function couchTrackId(t,i){
+return t.id||(t.language||('track-'+i));
+}
+function couchSubtitles(v){
+var out=[];
+try{var tt=v.textTracks;for(var i=0;i<tt.length;i++){var t=tt[i];
+var kind=t.kind||'';if(kind!=='subtitles'&&kind!=='captions')continue;
+var item={id:couchTrackId(t,i),label:t.label||t.language||('Subtitle '+(out.length+1)),on:t.mode==='showing'};
+if(t.language)item.lang=t.language;
+out.push(item);}}catch(e){}
+return out;
 }
 `;

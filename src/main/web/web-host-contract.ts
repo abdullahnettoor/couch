@@ -47,6 +47,8 @@ export interface HostRig {
   pageMouseDown(): void;
   /** The page calls `couchHost.send(message)` (the engine's own bridge script, run for real), from a frame (default: the App's main frame). */
   couchSend(message: unknown, frame?: { main: boolean; origin: string }): void;
+  /** Adds a cross-origin child `<iframe>` whose scripts answer `part` with `value`; its answers are separate from the main frame's. */
+  childAnswer?(part: string, value: unknown): void;
 }
 
 export const contractDescription = netflixDescription("130.0.0.0");
@@ -64,6 +66,7 @@ export const demoflixDescription: WebAppDescription = {
   preloads: [],
   addons: [],
   enabledAddons: [],
+  artworkHosts: [new URL(DEMOFLIX).hostname],
 };
 const netflix = contractDescription;
 const playing = { position: 12, duration: 3000, paused: false, title: "Test Pattern" };
@@ -73,7 +76,9 @@ export function describeWebHostContract(
   name: string,
   make: (description: WebAppDescription) => HostRig,
   /** False for a host that installs no page-media hook: Couch doesn't serve a player outside the document there (BitChord is Chromium-only; WebKit's isolated world can't see the page's records). */
-  options: { playerOutsideDocument: boolean } = { playerOutsideDocument: true },
+  options: { playerOutsideDocument: boolean; childFrames?: boolean } = {
+    playerOutsideDocument: true,
+  },
 ): void {
   describe(`web host contract: ${name}`, () => {
     // Every rig is disposed after its test, and before fake timers are restored (a timer the host armed must not outlive its clock).
@@ -285,6 +290,87 @@ export function describeWebHostContract(
 
       test("a page that is not playing (a home preview) reports nothing", async () => {
         expect(await reported(undefined)).toEqual([]);
+      });
+    });
+
+    describe.skipIf(!options.childFrames)("a <video> in a cross-origin child <iframe>", () => {
+      const inFrame = { position: 45, duration: 600, paused: false };
+
+      test("is probed when the main frame has none, and Now Playing reports it", async () => {
+        vi.useFakeTimers();
+        try {
+          const rig = makeRig(demoflixDescription);
+          await rig.show();
+          rig.childAnswer!('querySelectorAll("video")', inFrame);
+          await vi.advanceTimersByTimeAsync(500);
+          expect(rig.events).toContainEqual({
+            type: "playback",
+            playback: expect.objectContaining({ position: 45, duration: 600, paused: false }),
+          });
+        } finally {
+          disposeRigs();
+          vi.useRealTimers();
+        }
+      });
+
+      test("generic HTML5 controls reach a child-frame video (seek, playbackRate, textTracks)", async () => {
+        const rig = makeRig(demoflixDescription);
+        await rig.show();
+        rig.host.seekTo(90);
+        rig.host.setSpeed(1.5);
+        rig.host.setTrack("subtitles", "en");
+        const scripts = rig.scripts();
+        expect(scripts.some((s) => s.includes("currentTime"))).toBe(true);
+        expect(scripts.some((s) => s.includes("playbackRate"))).toBe(true);
+        expect(scripts.some((s) => s.includes("textTracks"))).toBe(true);
+      });
+    });
+
+    describe("generic HTML5 <video> (no playback adapter)", () => {
+      test("seek (currentTime), playbackRate speed and textTracks subtitles work without an adapter", async () => {
+        vi.useFakeTimers();
+        try {
+          const rig = makeRig(demoflixDescription);
+          await rig.show();
+          rig.answer('querySelectorAll("video")', { position: 30, duration: 3000, paused: false });
+          await vi.advanceTimersByTimeAsync(500);
+          // bar is live, speed picker offered
+          const last = rig.events.filter((e) => e.type === "playback").at(-1) as
+            | { playback?: { canSeek?: boolean; speeds?: number[] } }
+            | undefined;
+          expect(last?.playback?.canSeek).toBe(true);
+          expect(last?.playback?.speeds).toEqual([0.5, 0.75, 1, 1.25, 1.5, 2]);
+
+          rig.host.seekTo(90);
+          rig.host.setSpeed(1.5);
+          rig.host.setTrack("subtitles", "en");
+          const scripts = rig.scripts();
+          expect(scripts.some((s) => s.includes("currentTime"))).toBe(true);
+          expect(scripts.some((s) => s.includes("playbackRate"))).toBe(true);
+          expect(scripts.some((s) => s.includes("textTracks"))).toBe(true);
+        } finally {
+          disposeRigs();
+          vi.useRealTimers();
+        }
+      });
+
+      test("outer-page title/artwork fallback when navigator.mediaSession is empty", async () => {
+        vi.useFakeTimers();
+        try {
+          const rig = makeRig(demoflixDescription);
+          await rig.show();
+          rig.answer('querySelectorAll("video")', { position: 30, duration: 3000, paused: false });
+          await vi.advanceTimersByTimeAsync(500);
+          const probe = rig.scripts().find((x) => x.includes('querySelectorAll("video")'))!;
+          expect(probe).toContain("h1");
+          expect(probe).toContain("og:title");
+          expect(probe).toContain("document.title");
+          expect(probe).toContain("og:image");
+          expect(probe).toContain("navigator.mediaSession");
+        } finally {
+          disposeRigs();
+          vi.useRealTimers();
+        }
       });
     });
 

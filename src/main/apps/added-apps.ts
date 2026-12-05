@@ -7,6 +7,7 @@ import type { FocusLayout } from "../web/page-focus.ts";
 import { chromeIdentity } from "../web/chrome-identity.ts";
 import { urlRoute } from "../web/url-route.ts";
 import type { WebAppDescription } from "../web/web-app.ts";
+import { titleKey } from "../web/resume-url.ts";
 
 /** Store document (JSON) holding the household's Added Web Apps, key `added-apps`. */
 export const ADDED_APPS_KEY = "added-apps";
@@ -170,6 +171,9 @@ export function addedWebAppDescription(
   const origin = home.origin;
   const homePath = home.pathname;
   const site = record.site;
+  const homeKey = titleKey(home.toString());
+  const ownOrigin = (candidate: string): boolean => candidate === origin;
+  const artworkHost = home.hostname.replace(/^www\./i, "");
   return {
     id: record.id,
     url: record.url,
@@ -177,7 +181,7 @@ export function addedWebAppDescription(
     identity: chromeIdentity(options.chromeVersion ?? DEFAULT_CHROME_VERSION),
     keyCodes: { ...KEY_CODES },
     backByHistory: site?.backByHistory ?? true,
-    isOwnOrigin: (candidate: string) => candidate === origin,
+    isOwnOrigin: ownOrigin,
     route: urlRoute((url) => url.origin === origin && url.pathname === homePath),
     preloads: [],
     ...(site?.searchUrlFor ? { search: probedSearch(site.searchUrlFor, record.label) } : {}),
@@ -188,6 +192,30 @@ export function addedWebAppDescription(
     focus: {
       ...(site?.focus?.selectors ? { selectors: site.focus.selectors } : {}),
       layout: { ...site?.focus?.layout },
+    },
+    // Now Playing artwork from the App's own host is allowed (`og:image`, media session, …).
+    artworkHosts: [artworkHost],
+    /**
+     * Continue watching: a playing page on a watch address distinct from the App's home URL reopens
+     * there. Own https origin only; home itself and non-https are not watch addresses. `t=` time is
+     * dropped (`titleKey`); Couch keeps its own position.
+     */
+    resume: (url, _position) => {
+      try {
+        const u = new URL(url);
+        if (u.protocol !== "https:") return undefined;
+        if (!ownOrigin(u.origin)) return undefined;
+        const key = titleKey(u.toString());
+        // A home-screen preview, or the home URL itself, is not a distinct watch address.
+        if (
+          key === homeKey ||
+          (u.origin === origin && u.pathname === homePath && !u.search && !u.hash)
+        )
+          return undefined;
+        return key;
+      } catch {
+        return undefined;
+      }
     },
   };
 }

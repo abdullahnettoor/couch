@@ -9,6 +9,7 @@ const fake = vi.hoisted(() => {
     url = "about:blank";
     entries: Array<{ url: string }> = [];
     active = 0;
+    childFrames: FakeContents[] = [];
     handlers = new Map<string, Array<(...args: any[]) => void>>();
     scripts: string[] = [];
     loads: string[] = [];
@@ -25,6 +26,12 @@ const fake = vi.hoisted(() => {
       getAllEntries: () => this.entries,
       getActiveIndex: () => this.active,
     };
+    get mainFrame() {
+      return this;
+    }
+    get framesInSubtree(): FakeContents[] {
+      return [this, ...this.childFrames];
+    }
     on(event: string, fn: (...args: any[]) => void) {
       this.handlers.set(event, [...(this.handlers.get(event) ?? []), fn]);
       return this;
@@ -51,6 +58,10 @@ const fake = vi.hoisted(() => {
       for (const [part, answer] of this.answers)
         if (script.includes(part)) return typeof answer === "function" ? answer(script) : answer;
       return undefined;
+    }
+    /** The child frames' `executeJavaScript`, collecting every frame's script for inspection. */
+    childScripts(): string[] {
+      return this.childFrames.flatMap((c) => c.scripts);
     }
     sendInputEvent(event: { type: string; keyCode: string }) {
       this.inputs.push(event);
@@ -143,6 +154,12 @@ function electronRig(description: WebAppDescription): HostRig {
     dispose: () => host.dispose(),
     playPauseDelivered: () => contents.inputs.some((i) => i.keyCode === "MediaPlayPause"),
     answer: (part, value) => void contents.answers.push([part, value]),
+    childAnswer: (part, value) => {
+      const child = new fake.FakeContents();
+      child.url = "https://embed.example/player";
+      child.answers.push([part, value]);
+      contents.childFrames.push(child);
+    },
     failScripts: () => void (contents.failing = true),
     scripts: () => contents.scripts,
     keys: () => contents.inputs.filter((i) => i.type === "keyDown").map((i) => i.keyCode),
@@ -333,7 +350,10 @@ afterEach(() => {
   rmSync(fake.state.userData, { recursive: true, force: true });
 });
 
-describeWebHostContract("ElectronWebApp on fake WebContents", electronRig);
+describeWebHostContract("ElectronWebApp on fake WebContents", electronRig, {
+  playerOutsideDocument: true,
+  childFrames: true,
+});
 describeWebHostContract("WebKitWebApp on the fake bridge", webkitRig, {
   playerOutsideDocument: false,
 });
