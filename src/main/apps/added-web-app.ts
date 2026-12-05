@@ -17,7 +17,7 @@ export class AddedWebApp implements App {
   label: string;
   readonly showVolume = true;
   readonly showSkip = false;
-  /** Typing passthrough is offered only when the page has a search (added apps have none until probing lands). */
+  /** Typing passthrough; offered when the probed site has a search (`searchUrlFor`, Ticket #89). */
   readonly typing: AppTyping | undefined;
   #port: YouTube;
   #clock: { now(): number };
@@ -31,13 +31,22 @@ export class AddedWebApp implements App {
     id: string,
     label: string,
     clock: { now(): number },
-    options: { typing?: AppTyping } = {},
+    options: { typing?: AppTyping; searchUrlFor?: string } = {},
   ) {
     this.#port = port;
     this.#clock = clock;
     this.id = id;
     this.label = label;
-    this.typing = options.typing;
+    this.typing =
+      options.typing ??
+      (options.searchUrlFor
+        ? {
+            label: `Search ${label}`,
+            submitSearch: (text: string) => port.submitSearch(text),
+            showSearchBar: (text: string | undefined) => port.showSearchBar(text),
+            captureText: (on: boolean) => port.captureText(on),
+          }
+        : undefined);
     port.onEvent((event: YouTubeEvent) => {
       if (event.type === "backHandled") {
         this.#backAt = undefined;

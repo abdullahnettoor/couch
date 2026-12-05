@@ -1,6 +1,9 @@
 import type { AppKey } from "./app.ts";
 import type { Store } from "../ports/store.ts";
 import type { AppEntry } from "./index.ts";
+import type { ProbedSiteConfig } from "../ports/site-probe.ts";
+import { DEFAULT_ADDED_TEXT_SIZE } from "../ports/site-probe.ts";
+import type { FocusLayout } from "../web/page-focus.ts";
 import { chromeIdentity } from "../web/chrome-identity.ts";
 import { urlRoute } from "../web/url-route.ts";
 import type { WebAppDescription } from "../web/web-app.ts";
@@ -24,10 +27,12 @@ export interface AddedWebAppRecord {
   kind: typeof ADDED_APP_KIND;
   /** The household-chosen name (Rename edits it); the site's host when added. */
   label: string;
-  /** The website's home address. */
+  /** The website's home address (settled home origin/address after loading). */
   url: string;
   /** Personal Space id when one applies; partition becomes `persist:<spaceId>:app-<id>`. */
   spaceId?: string;
+  /** Persisted probed site config from the deterministic add-time probe (Ticket #89). */
+  site?: ProbedSiteConfig;
 }
 
 /** The Chromium partition for an Added Web App: `persist:app-<id>`, composable to `persist:<spaceId>:app-<id>`. */
@@ -63,7 +68,33 @@ function parseRecord(entry: unknown): AddedWebAppRecord | undefined {
     label,
     url: e.url,
     ...(typeof e.spaceId === "string" && e.spaceId ? { spaceId: e.spaceId } : {}),
+    ...(parseSite(e.site) ? { site: parseSite(e.site) } : {}),
   };
+}
+
+/** Defensively reads a persisted `ProbedSiteConfig`. */
+function parseSite(value: unknown): ProbedSiteConfig | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const s = value as Record<string, unknown>;
+  const site: ProbedSiteConfig = {};
+  if (typeof s.title === "string" && s.title) site.title = s.title;
+  if (typeof s.icon === "string" && s.icon) site.icon = s.icon;
+  if (typeof s.searchUrlFor === "string" && s.searchUrlFor) site.searchUrlFor = s.searchUrlFor;
+  if (typeof s.textSize === "number" && Number.isFinite(s.textSize) && s.textSize > 0)
+    site.textSize = s.textSize;
+  if (typeof s.hideScrollbars === "boolean") site.hideScrollbars = s.hideScrollbars;
+  if (typeof s.backByHistory === "boolean") site.backByHistory = s.backByHistory;
+  if (s.gated === true) site.gated = true;
+  if (typeof s.focus === "object" && s.focus !== null) {
+    const f = s.focus as Record<string, unknown>;
+    const focus: NonNullable<ProbedSiteConfig["focus"]> = {};
+    if (Array.isArray(f.selectors))
+      focus.selectors = f.selectors.filter((x): x is string => typeof x === "string");
+    if (typeof f.layout === "object" && f.layout !== null)
+      focus.layout = f.layout as Partial<FocusLayout>;
+    if (focus.selectors || focus.layout) site.focus = focus;
+  }
+  return Object.keys(site).length ? site : undefined;
 }
 
 /** The default name for an added site: its host, without `www.`. */
@@ -127,7 +158,11 @@ const KEY_CODES: Record<AppKey, string> = {
   back: "Escape",
 };
 
-/** Chromium defaults for an Added Web App's page (no site probing yet): plain web, own-origin, scrollbars hidden. */
+/**
+ * A plain web App on its own isolated partition, driven by Couch's generic focus ring + `<video>`
+ * layer, merged with the persisted probed site config (Ticket #89; defaults `textSize` 1280,
+ * `hideScrollbars`, `backByHistory`).
+ */
 export function addedWebAppDescription(
   record: AddedWebAppRecord,
   options: { chromeVersion?: string } = {},
@@ -135,6 +170,7 @@ export function addedWebAppDescription(
   const home = new URL(record.url);
   const origin = home.origin;
   const homePath = home.pathname;
+  const site = record.site;
   const homeKey = titleKey(home.toString());
   const ownOrigin = (candidate: string): boolean => candidate === origin;
   const artworkHost = home.hostname.replace(/^www\./i, "");
@@ -144,15 +180,19 @@ export function addedWebAppDescription(
     partition: addedAppPartition(record.id, record.spaceId),
     identity: chromeIdentity(options.chromeVersion ?? DEFAULT_CHROME_VERSION),
     keyCodes: { ...KEY_CODES },
-    backByHistory: true,
+    backByHistory: site?.backByHistory ?? true,
     isOwnOrigin: ownOrigin,
     route: urlRoute((url) => url.origin === origin && url.pathname === homePath),
     preloads: [],
-    textSize: { targetWidth: 1280 },
-    hideScrollbars: true,
+    ...(site?.searchUrlFor ? { search: probedSearch(site.searchUrlFor, record.label) } : {}),
+    textSize: { targetWidth: site?.textSize ?? DEFAULT_ADDED_TEXT_SIZE },
+    hideScrollbars: site?.hideScrollbars ?? true,
     addons: [],
     enabledAddons: [],
-    focus: { layout: {} },
+    focus: {
+      ...(site?.focus?.selectors ? { selectors: site.focus.selectors } : {}),
+      layout: { ...site?.focus?.layout },
+    },
     // Now Playing artwork from the App's own host is allowed (`og:image`, media session, …).
     artworkHosts: [artworkHost],
     /**
@@ -180,14 +220,61 @@ export function addedWebAppDescription(
   };
 }
 
-/** The catalog entry for an Added Web App (no built-in badge; gated on the Beta channel like all added apps). */
+/** `WebAppDescription.search` from a persisted probed `searchUrlFor` template. */
+function probedSearch(template: string, label: string): NonNullable<WebAppDescription["search"]> {
+  const prefix = searchPrefix(template);
+  return {
+    isSearchUrl: (url: string) => (prefix ? url.startsWith(prefix) : false),
+    urlFor: (text: string) => template.replace(/%s|\{query\}/g, encodeURIComponent(text)),
+    placeholder: `Search ${label}`,
+  };
+}
+
+/** The fixed part of a search template before the query placeholder. */
+function searchPrefix(template: string): string {
+  const marker = /%s|\{query\}/.exec(template);
+  return marker ? template.slice(0, marker.index) : template;
+}
+
+/** The catalog entry for an Added Web App (gated on the Beta channel like all added apps). */
 export function addedAppEntry(record: AddedWebAppRecord): AppEntry {
   return {
     id: record.id,
     label: record.label,
-    icon: "",
+    icon: addedAppIcon(record),
     action: `app:open:${record.id}`,
     web: true,
     kind: ADDED_APP_KIND,
   };
+}
+
+/** Icon: probed icon URL embedded in SVG, else a hostname + coloured badge. */
+export function addedAppIcon(record: AddedWebAppRecord): string {
+  const icon = record.site?.icon;
+  if (icon && /^(https?:|data:)/i.test(icon)) return svgImageIcon(icon);
+  const host = hostLabel(record.url) || record.label;
+  return addedAppBadge(host, host);
+}
+
+/** A probed icon URL rendered inside an SVG tile. */
+function svgImageIcon(url: string): string {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><image href="${escapeXml(url)}" width="256" height="256" preserveAspectRatio="xMidYMid slice"/></svg>`;
+}
+
+/** A coloured badge fallback: hostname's first letter on a colour picked deterministically from `seed`. */
+export function addedAppBadge(letterSource: string, seed: string): string {
+  const letter = escapeXml((letterSource.trim()[0] ?? "?").toUpperCase());
+  const color = badgeColor(seed || letterSource);
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><rect width="256" height="256" rx="48" fill="${color}"/><text x="128" y="172" font-size="150" font-family="system-ui, sans-serif" font-weight="700" text-anchor="middle" fill="#ffffff">${letter}</text></svg>`;
+}
+
+/** A stable HSL colour from `seed` (hostname). */
+function badgeColor(seed: string): string {
+  let h = 0;
+  for (const ch of seed) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return `hsl(${h % 360}, 55%, 45%)`;
+}
+
+function escapeXml(text: string): string {
+  return text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 }

@@ -25,9 +25,15 @@ import type { Mac } from "../ports/mac.ts";
 import { pickTargetDisplay } from "../display.ts";
 import { APP_ENTRIES, OPEN_APP, type AppEntry } from "../apps/index.ts";
 import { NULL_DYNAMIC_APPS, type DynamicApps } from "../ports/dynamic-apps.ts";
-import type { SiteProbe } from "../ports/site-probe.ts";
+import {
+  NULL_SITE_PROBE,
+  siteConfigFromProbe,
+  type SiteProbe,
+  type SiteProbeResult,
+} from "../ports/site-probe.ts";
 import {
   ADDED_APP_KIND,
+  addedAppEntry,
   addedAppId,
   hostLabel,
   addedAppPartition,
@@ -704,6 +710,11 @@ export class Core {
     this.#appOff.set(app.id, off);
     app.setTextSize?.(this.#textSize.of(app.id));
     return app;
+  }
+
+  /** The site-probe port, or an inert one. */
+  get #siteProbe(): SiteProbe {
+    return this.#ports.siteProbe ?? NULL_SITE_PROBE;
   }
 
   /** The dynamic-app port, or an inert one. */
@@ -1708,7 +1719,7 @@ export class Core {
         const target = this.#appNameTarget;
         this.#endTyping();
         if (purpose === "appUrl") {
-          if (text) this.addAddedWebApp(text);
+          if (text) void this.addAddedWebApp(text);
         } else if (target) {
           this.renameAddedWebApp(target, text);
         }
@@ -1992,18 +2003,23 @@ export class Core {
   /** The one App catalog: Home tiles, icons and Settings actions all come from it, injected Apps included. */
   #catalog(): AppEntry[] {
     const listed = this.#ports.entries ?? APP_ENTRIES;
+    const added = readAddedWebApps(this.#ports.store);
     const extra = [...this.#apps.values()]
       .filter((a) => !listed.some((l) => l.id === a.id))
-      .map((a) => ({
-        id: a.id,
-        label: a.label,
-        icon: "",
-        action: `${OPEN_APP}${a.id}`,
-        web: true,
-        ...((a.kind ?? (this.#addedApps.has(a.id) ? ADDED_APP_KIND : undefined))
-          ? { kind: (a.kind ?? ADDED_APP_KIND) as AppEntry["kind"] }
-          : {}),
-      }));
+      .map((a) => {
+        const rec = this.#addedApps.has(a.id) ? added.find((r) => r.id === a.id) : undefined;
+        if (rec) return addedAppEntry({ ...rec, label: a.label });
+        return {
+          id: a.id,
+          label: a.label,
+          icon: "",
+          action: `${OPEN_APP}${a.id}`,
+          web: true,
+          ...((a.kind ?? (this.#addedApps.has(a.id) ? ADDED_APP_KIND : undefined))
+            ? { kind: (a.kind ?? ADDED_APP_KIND) as AppEntry["kind"] }
+            : {}),
+        };
+      });
     return [...listed, ...extra];
   }
 
@@ -2024,28 +2040,49 @@ export class Core {
   }
 
   /**
-   * Settings → Apps → Add app: save `rawUrl` as an Added Web App with Chromium defaults, construct it,
-   * register it like any built-in, and remember it across restarts. Returns undefined when the URL
-   * can't be saved. (Site probing is Ticket #89; nothing is fetched here.)
+   * Settings → Apps → Add app: run the deterministic single-load local `SiteProbe` (Ticket #89;
+   * ~8–10 s, no LLM/API key), save the persisted site config as an Added Web App, construct it,
+   * register it like any built-in, and remember it across restarts. Gated or redirecting sites are
+   * still saved; a gated site gets a Screen prompt to verify or sign in. A probe that can't load
+   * the site at all still saves with Chromium defaults. Returns undefined when the URL can't be saved.
    */
-  addAddedWebApp(rawUrl: string, label?: string): AddedWebAppRecord | undefined {
+  async addAddedWebApp(rawUrl: string, label?: string): Promise<AddedWebAppRecord | undefined> {
     if (!this.canAddApps()) return undefined;
     const url = normalizeAddedWebAppUrl(rawUrl);
     if (!url) return undefined;
     const store = this.#ports.store;
     const apps = readAddedWebApps(store);
     const id = addedAppId(url, [...this.#apps.keys(), ...apps.map((a) => a.id)]);
+
+    // Single-load deterministic local probe; it never rejects and never blocks saving.
+    const probe = await this.#siteProbe.probe(url).catch((): SiteProbeResult => ({}));
+
+    // Settled home address after loading replaces what was typed (e.g. a redirect to a verify/mirror host).
+    const homeUrl = (probe.homeUrl && normalizeAddedWebAppUrl(probe.homeUrl)) || url;
+    const name = probeString(probe.name);
+    const title = probeString(probe.title);
     const record: AddedWebAppRecord = {
       id,
       kind: ADDED_APP_KIND,
-      label: label?.trim() || hostLabel(url),
-      url,
+      label: label?.trim() || (probe.gated ? undefined : (name ?? title)) || hostLabel(homeUrl),
+      url: homeUrl,
+      site: siteConfigFromProbe(probe),
     };
     apps.push(record);
     writeAddedWebApps(store, apps);
     this.#registerAddedApp(record);
     // Offer it on Home (and to the Remote), like any newly added App.
     this.#homeApps.setShown(id, true);
+
+    if (probe.gated) {
+      // Still saved; ask on the Screen to verify or sign in, then Re-scan later refreshes it.
+      this.#ask(
+        `${record.label} needs verification`,
+        ["Open app", "Not now"],
+        [() => this.#app.open(record.id), () => {}],
+        { body: "This site needs you to verify or sign in on the Screen.", phone: true },
+      );
+    }
     this.#emit();
     return record;
   }
@@ -2344,4 +2381,8 @@ export class Core {
 /** The Personal Space id for an Added Web App, if any (partition `persist:<spaceId>:app-<id>`). */
 function spaceFor(app: App, store: Store): string | undefined {
   return readAddedWebApps(store).find((a) => a.id === app.id)?.spaceId;
+}
+
+function probeString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
