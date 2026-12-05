@@ -50,7 +50,7 @@ describe("Continue watching for an Added Web App", () => {
     writeAddedWebApps(store, [{ id: "myapp", kind: "added", label: "My App", url: home }]);
     h = await startHarness(store, { beta: true, dynamicApps });
     await h.settle();
-    h.app.screenCommand({ command: "app:open:myapp" });
+    h.app.screenCommand({ command: "openApp", args: { app: "myapp" } });
     await h.settle();
     app.emit({
       type: "playback",
