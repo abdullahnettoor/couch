@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
 import type { PlaybackReport } from "./apps/app.ts";
 import { ContinueApps } from "./core/continue-apps.ts";
 import { ContinueArt } from "./core/continue-art.ts";
-import { FileStore } from "./ports/store.ts";
+import { FileStore, MemoryStore } from "./ports/store.ts";
 import type { FakeYouTube } from "./ports/fakes.ts";
 import { FakeWebApp } from "./ports/fakes.ts";
 import { startHarness, type FakePhone, type Harness } from "./testing/harness.ts";
@@ -36,6 +36,42 @@ const tmp = (prefix: string) => {
 };
 
 const NETFLIX_ART = "https://occ-0-1.1.nflximg.net/dnm/api/v6/abc.jpg";
+
+describe("Continue watching for an Added Web App", () => {
+  test("records playback on a watch URL distinct from home", async () => {
+    const { FakeDynamicApps } = await import("./ports/fakes.ts");
+    const { FakeWebApp } = await import("./ports/fakes.ts");
+    const { writeAddedWebApps } = await import("./apps/added-apps.ts");
+    const dynamicApps = new FakeDynamicApps();
+    let app!: FakeWebApp;
+    dynamicApps.makeApp = (record) => (app = new FakeWebApp(record.id, record.label, {}));
+    const home = "https://streaming.example.com/";
+    const store = new MemoryStore();
+    writeAddedWebApps(store, [{ id: "myapp", kind: "added", label: "My App", url: home }]);
+    h = await startHarness(store, { beta: true, dynamicApps });
+    await h.settle();
+    h.app.screenCommand({ command: "app:open:myapp" });
+    await h.settle();
+    app.emit({
+      type: "playback",
+      playback: {
+        position: 45,
+        duration: 600,
+        paused: false,
+        title: "Episode 1",
+        resume: "https://streaming.example.com/watch/episode-1",
+      },
+    });
+    await h.settle();
+    const items = new ContinueApps(store).entries();
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      app: "myapp",
+      url: "https://streaming.example.com/watch/episode-1",
+      title: "Episode 1",
+    });
+  });
+});
 const watch = (id: string) => `https://www.netflix.com/watch/${id}`;
 
 function report(over: Partial<PlaybackReport> = {}): PlaybackReport {
