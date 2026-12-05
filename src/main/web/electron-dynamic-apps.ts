@@ -20,6 +20,8 @@ export class ElectronDynamicApps implements DynamicApps {
   #chromeVersion: string | undefined;
   /** Constructed hosts, by app id, so removal can dispose them. */
   #hosts = new Map<string, ElectronWebApp>();
+  /** Constructed `AddedWebApp` wrappers, by app id, for in-place Re-scan updates. */
+  #apps = new Map<string, AddedWebApp>();
 
   constructor(
     win: BrowserWindow,
@@ -40,9 +42,18 @@ export class ElectronDynamicApps implements DynamicApps {
       this.#unloader?.track(`app:${record.id}`, () => host.unload()),
     );
     this.#hosts.set(record.id, host);
-    return new AddedWebApp(host, record.id, record.label, this.#clock, {
+    const app = new AddedWebApp(host, record.id, record.label, this.#clock, {
       searchUrlFor: record.site?.searchUrlFor,
     });
+    this.#apps.set(record.id, app);
+    return app;
+  }
+
+  /** Re-scan in place (no reload): refresh the running App's site config + settled home + name. */
+  applyAddedApp(record: AddedWebAppRecord): void {
+    const desc = addedWebAppDescription(record, { chromeVersion: this.#chromeVersion });
+    this.#hosts.get(record.id)?.applySite(desc);
+    this.#apps.get(record.id)?.applyRecord(record);
   }
 
   async clearSignInAndData(_id: string, partition: string): Promise<void> {
@@ -56,6 +67,7 @@ export class ElectronDynamicApps implements DynamicApps {
   async removeApp(id: string, partition: string, _app: App | undefined): Promise<void> {
     const host = this.#hosts.get(id);
     this.#hosts.delete(id);
+    this.#apps.delete(id);
     try {
       host?.dispose();
     } catch {

@@ -12,6 +12,11 @@ export interface DynamicApps {
   clearSignInAndData(id: string, partition: string): Promise<void>;
   /** Remove app: tear the App down and delete its partition; the config is removed by the caller. */
   removeApp(id: string, partition: string, app: App | undefined): Promise<void>;
+  /**
+   * Re-scan (in place, no reload): apply an updated Added Web App record (refreshed site config,
+   * settled home origin, name) to the already-running App. Never reloads or restarts it.
+   */
+  applyAddedApp?(record: AddedWebAppRecord): void;
 }
 
 /** Used when no dynamic-app port is wired: Added Web Apps can't be created. */

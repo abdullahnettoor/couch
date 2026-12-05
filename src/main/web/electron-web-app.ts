@@ -77,6 +77,8 @@ export class ElectronWebApp implements YouTube {
   #silence!: HiddenAudio;
   #guard!: BlankGuard;
   #hooks: RequestHooks;
+  /** Currently applied add-on ids (re-applied on Re-scan without reloading). */
+  #appliedAddons: string[] = [];
   #preloads: SessionPreloads;
   #ses: Session;
   #addonRequests: Array<() => void> = [];
@@ -599,8 +601,19 @@ export class ElectronWebApp implements YouTube {
     this.#load();
   }
 
+  /**
+   * Re-scan in place (Ticket #90; no reload): apply a refreshed description — focus hints, search,
+   * settled home origin — to the running page; re-register the page-focus hook with new hints.
+   */
+  applySite(desc: WebAppDescription): void {
+    this.#desc = desc;
+    this.#core.applySite(desc);
+    if (this.#started) this.#applyAddons(this.#appliedAddons);
+  }
+
   /** The page hooks runtime, the App's own functions, then each enabled add-on's; request handlers follow the same set. */
   #applyAddons(ids: string[]): void {
+    this.#appliedAddons = [...ids];
     const on = this.#desc.addons.filter((a) => ids.includes(a.id));
     this.#preloads.set([
       { name: "Page hooks", func: PAGE_HOOKS_FUNCTION },

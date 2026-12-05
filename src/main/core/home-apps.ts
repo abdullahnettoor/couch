@@ -12,6 +12,7 @@ export const PLAYBACK_APP = "app:playback:";
 export const RENAME_APP = "app:rename:";
 export const CLEAR_DATA_APP = "app:clear-data:";
 export const REMOVE_APP = "app:remove:";
+export const RESCAN_APP = "app:rescan:";
 /** The menu's own focus, kept apart from the list behind it. */
 export const APPS_MENU_KEY = "settingsApps:menu";
 
@@ -260,6 +261,7 @@ export class HomeApps {
       ...(entry?.kind === ADDED_APP_KIND
         ? [
             { id: "rename", label: "Rename", action: `${RENAME_APP}${id}` },
+            { id: "rescan", label: "Re-scan", action: `${RESCAN_APP}${id}` },
             { id: "clear-data", label: "Clear sign-in & data", action: `${CLEAR_DATA_APP}${id}` },
             { id: "remove", label: "Remove app", action: `${REMOVE_APP}${id}` },
           ]

@@ -437,6 +437,14 @@ export class Core {
       },
       stepVolume: (delta) => this.#setVolume(this.#state.volume + delta),
       toggleMute: () => this.#toggleMute(),
+      canRescan: () => {
+        const id = this.#front()?.id;
+        return !!id && this.#addedApps.has(id);
+      },
+      rescan: () => {
+        const id = this.#front()?.id;
+        if (id) void this.rescanAddedWebApp(id).catch((e) => console.error("rescan error", e));
+      },
       pictureIsOff: () => this.#state.pictureOff,
       setPictureOff: (on) => this.#setPictureOff(on),
       openSettings: () => this.#leavePlaybackFor("settings"),
@@ -540,6 +548,7 @@ export class Core {
       addons: () => this.#addonsPage.rows(),
       canAddApps: () => this.canAddApps(),
       renameApp: (id) => this.#startRenameApp(id),
+      rescanApp: (id) => void this.rescanAddedWebApp(id),
       clearAppData: (id) => void this.clearAddedWebAppData(id),
       removeApp: (id) => void this.removeAddedWebApp(id),
     });
@@ -2061,12 +2070,16 @@ export class Core {
     const homeUrl = (probe.homeUrl && normalizeAddedWebAppUrl(probe.homeUrl)) || url;
     const name = probeString(probe.name);
     const title = probeString(probe.title);
+    const probedName = probe.gated ? undefined : (name ?? title);
+    const explicit = label?.trim() || undefined;
     const record: AddedWebAppRecord = {
       id,
       kind: ADDED_APP_KIND,
-      label: label?.trim() || (probe.gated ? undefined : (name ?? title)) || hostLabel(homeUrl),
+      label: explicit ?? probedName ?? hostLabel(homeUrl),
       url: homeUrl,
       site: siteConfigFromProbe(probe),
+      // name provenance: Re-scan may replace only fallback/gate titles, never a user-chosen or probed one
+      labelSource: explicit ? "user" : probedName ? "probed" : probe.gated ? "gate" : "fallback",
     };
     apps.push(record);
     writeAddedWebApps(store, apps);
@@ -2087,6 +2100,56 @@ export class Core {
     return record;
   }
 
+  /**
+   * Re-scan (Ticket #90; GLOSSARY Re-scan; ADR 0001): probe an Added Web App's live open page **in
+   * place — no reload, no restart, no recreate** — and refresh its persisted site config: focus
+   * hints, search, settled home origin. Title/icon are overwritten only while the App still has a
+   * fallback/gate title and hasn't been manually renamed; a household-chosen name is kept.
+   */
+  async rescanAddedWebApp(id: string): Promise<boolean> {
+    const app = this.#apps.get(id);
+    if (!app || !this.#addedApps.has(id)) return false;
+    const store = this.#ports.store;
+    const apps = readAddedWebApps(store);
+    const record = apps.find((a) => a.id === id);
+    if (!record) return false;
+
+    // Scan the live open page in place; fall back to the settled home address. Nothing is reloaded.
+    const live = app.currentUrl?.();
+    const scanUrl = (live && normalizeAddedWebAppUrl(live)) || record.url;
+    const probe = await this.#siteProbe.probe(scanUrl).catch((): SiteProbeResult => ({}));
+
+    // Settled home origin after scanning replaces what was there.
+    const homeUrl = (probe.homeUrl && normalizeAddedWebAppUrl(probe.homeUrl)) || record.url;
+    const prev = record.site ?? {};
+    const site = siteConfigFromProbe(probe); // refreshed focus hints, search, etc.
+
+    // Title/icon overwrite policy: only a still-fallback/gate, never-manually-renamed App.
+    const canReplaceName = canReplaceAddedName(record);
+    if (!canReplaceName) {
+      if (prev.title !== undefined) site.title = prev.title;
+      else delete site.title;
+      if (prev.icon !== undefined) site.icon = prev.icon;
+      else delete site.icon;
+    }
+
+    record.url = homeUrl;
+    record.site = site;
+    if (canReplaceName) {
+      const newTitle = probeString(probe.name) ?? probeString(probe.title);
+      if (newTitle) {
+        record.label = newTitle;
+        record.labelSource = "probed";
+      }
+    }
+
+    writeAddedWebApps(store, apps);
+    (app as { label: string }).label = record.label;
+    this.#dynamicApps.applyAddedApp?.(record); // in place; never restarts or reloads
+    this.#emit();
+    return true;
+  }
+
   /** Rename an Added Web App (household-chosen name); kept across restarts. */
   renameAddedWebApp(id: string, label: string): boolean {
     const name = label.trim();
@@ -2097,6 +2160,8 @@ export class Core {
     const record = apps.find((a) => a.id === id);
     if (!record) return false;
     record.label = name;
+    record.renamed = true; // household-chosen name; Re-scan keeps it
+    record.labelSource = "user";
     writeAddedWebApps(store, apps);
     (app as { label: string }).label = name;
     this.#emit();
@@ -2381,6 +2446,17 @@ export class Core {
 /** The Personal Space id for an Added Web App, if any (partition `persist:<spaceId>:app-<id>`). */
 function spaceFor(app: App, store: Store): string | undefined {
   return readAddedWebApps(store).find((a) => a.id === app.id)?.spaceId;
+}
+
+/**
+ * Re-scan name policy (Ticket #90): a not-manually-renamed App whose title is still a
+ * fallback/gate (host-derived or gated) title may have it replaced; any user-chosen name is kept.
+ */
+function canReplaceAddedName(record: AddedWebAppRecord): boolean {
+  if (record.renamed === true) return false;
+  if (record.labelSource) return record.labelSource === "fallback" || record.labelSource === "gate";
+  const label = record.label.trim(); // legacy record without provenance
+  return !label || label === hostLabel(record.url);
 }
 
 function probeString(value: unknown): string | undefined {

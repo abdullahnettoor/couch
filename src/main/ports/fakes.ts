@@ -734,6 +734,8 @@ export class FakeDynamicApps implements DynamicApps {
   cleared: string[] = [];
   /** `removeApp` calls (ids), in order. */
   removed: string[] = [];
+  /** `applyAddedApp` calls (Re-scan in-place updates), in order. */
+  applied: AddedWebAppRecord[] = [];
   /** `makeApp` can override what an added app becomes. */
   makeApp: (record: AddedWebAppRecord) => App = (record) =>
     new FakeWebApp(record.id, record.label, { textSize: true });
@@ -757,6 +759,12 @@ export class FakeDynamicApps implements DynamicApps {
   async removeApp(id: string, _partition: string, _app: App | undefined): Promise<void> {
     this.removed.push(id);
     this.apps.delete(id);
+  }
+
+  applyAddedApp(record: AddedWebAppRecord): void {
+    this.applied.push(record);
+    const app = this.apps.get(record.id);
+    if (app) (app as { label: string }).label = record.label;
   }
 }
 
