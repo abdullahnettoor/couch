@@ -120,8 +120,10 @@ export function backAction(answer: unknown): "press" | "none" | "history" {
 
 export const DEFAULT_FOCUS_SELECTORS = [
   "a[href]",
+  "a[onclick]",
   "button",
   "[role=button]",
+  "[data-navigation-href]",
   "[role=link]",
   "[role=tab]",
   "[tabindex]:not([tabindex='-1'])",
@@ -293,6 +295,13 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
         return !!top && top !== el && !el.contains(top);
       } catch (e) { return false; }
     };
+    // In DOM fullscreen (an element in the browser's top layer) the D-pad ring is hidden; it returns on exit. What is held is kept.
+    var inFullscreen = function () {
+      try {
+        var d = document;
+        return !!(d.fullscreenElement || d.webkitFullscreenElement || d.mozFullScreenElement || d.msFullscreenElement);
+      } catch (e) { return false; }
+    };
     var noRing = function () {
       var rules = LAYOUT.noRing || [];
       for (var i = 0; i < rules.length; i++) {
@@ -308,9 +317,20 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
       }
       return false;
     };
+    // An inner copy inside an already-focusable control (a duplicate link with tabindex="-1") is not its own stop.
+    var innerDuplicate = function (el) {
+      try {
+        if (!el.getAttribute || el.getAttribute('tabindex') !== '-1') return false;
+        for (var p = el.parentElement; p; p = p.parentElement) {
+          if (p.matches && p.matches(SELECTOR)) return true;
+        }
+      } catch (e) {}
+      return false;
+    };
     var usable = function (el, scope) {
       try {
         if (el.disabled || el.hasAttribute('disabled') || el.getAttribute && el.getAttribute('aria-disabled') === 'true') return null;
+        if (innerDuplicate(el)) return null;
         var r = shown(el);
         if (!r) return null;
         // Never a box that is most of the screen: a highlight on it would cover the page.
@@ -345,7 +365,15 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
       } catch (e) { return ''; }
     };
     var posIn = function (row, el) {
-      try { return Array.prototype.indexOf.call(row.querySelectorAll(SELECTOR), el); } catch (e) { return -1; }
+      try {
+        var list = row.querySelectorAll(SELECTOR), n = 0;
+        for (var i = 0; i < list.length; i++) {
+          if (innerDuplicate(list[i])) continue; // inner tabindex="-1" duplicates are not stops
+          if (list[i] === el) return n;
+          n++;
+        }
+        return -1;
+      } catch (e) { return -1; }
     };
     var pathTo = function (el) {
       try {
@@ -478,6 +506,7 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
         }
         var el = ensureRing();
         if (!el) return;
+        if (inFullscreen()) { el.style.display = 'none'; return; }
         if (!r) { el.style.display = 'none'; return; }
         if (!barOn) lastRect = r;
         if (!barOn && LAYOUT.clipRing) r = visiblePart(r, current);
@@ -1002,7 +1031,7 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
     var onKey = function (e) {
       try {
         if (e.defaultPrevented || Date.now() < rawUntil) return;
-        if (noRing()) return;
+        if (noRing() || inFullscreen()) return;
         var dir = DIRS[e.key];
         if (!dir && e.key !== 'Enter') return;
         var typing = editable(document.activeElement);
@@ -1134,6 +1163,12 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
     // A resize (a Text size change too) draws at once, then again once the page has laid itself out again: Netflix moves
     // its row controls for a moment after a resize with no event the ring hears.
     addEventListener('resize', function () { draw(); setTimeout(draw, 500); }, true);
+    // Fullscreen in or out: hide the ring in DOM fullscreen, draw it again on exit.
+    var onFullscreenChange = function () { try { draw(); } catch (e) {} };
+    addEventListener('fullscreenchange', onFullscreenChange, true);
+    addEventListener('webkitfullscreenchange', onFullscreenChange, true);
+    addEventListener('mozfullscreenchange', onFullscreenChange, true);
+    addEventListener('MSFullscreenChange', onFullscreenChange, true);
     addEventListener('popstate', changed, true);
     addEventListener('hashchange', changed, true);
     addEventListener('load', changed, true);
