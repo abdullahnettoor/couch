@@ -12,6 +12,7 @@ import {
 import { titleKey } from "./resume-url.ts";
 import { seekPlan } from "./seek-plan.ts";
 import type { WebAppDescription } from "./web-app.ts";
+import { html5SeekScript, html5SetSpeedScript, html5SetTrackScript } from "./html5-controls.ts";
 import { searchBarScript } from "./web-hud.ts";
 
 const TRACKS_EVERY_MS = 2000;
@@ -33,6 +34,12 @@ export interface HostEngine {
   /** Gives the page keyboard focus. */
   focus(): void;
   visible(): boolean;
+  /**
+   * Runs `script` in every frame of the page (the main frame and its children in `framesInSubtree`,
+   * cross-origin included), resolving with each frame's answer (undefined when it throws). Absent
+   * when the engine can't reach child frames; `WebHostCore` then probes/controls the main frame only.
+   */
+  runFrames?(script: string): Promise<unknown[]>;
 }
 
 /**
@@ -49,6 +56,47 @@ const ROUTE_ASK_MS = 150;
 const RESET_FOCUS_SCRIPT = `window.__couchResetFocus&&window.__couchResetFocus()`;
 
 const BLUR_ACTIVE_SCRIPT = `(function(){try{var e=document.activeElement;if(e&&e.blur)e.blur()}catch(x){}})()`;
+
+/** A child frame's video report plus the outer page's title/artwork when it names none. */
+function mergeOuter(
+  child: PlaybackReport,
+  outer: { title?: string; artwork?: string },
+): PlaybackReport {
+  return {
+    ...child,
+    ...(child.title ? {} : outer.title ? { title: outer.title } : {}),
+    ...(child.artwork ? {} : outer.artwork ? { artwork: outer.artwork } : {}),
+  };
+}
+
+/** Runs in the main frame: media-session title/artwork, else `h1`, `og:title`, `<title>`, `og:image`. */
+export const OUTER_PAGE_SCRIPT = `(function () {
+  var out = {};
+  try {
+    var meta = navigator.mediaSession && navigator.mediaSession.metadata;
+    if (meta && meta.title) out.title = String(meta.title);
+    if (meta && meta.artwork && meta.artwork.length) {
+      var pic = null, size = -1;
+      meta.artwork.forEach(function (art) {
+        if (!art || typeof art.src !== "string" || art.src.indexOf("https:") !== 0) return;
+        var s = parseInt(String(art.sizes || "0").split("x")[0], 10) || 0;
+        if (s > size) { pic = art.src; size = s; }
+      });
+      if (pic) out.artwork = pic;
+    }
+  } catch (e) {}
+  if (!out.title) { try {
+    var h1 = document.querySelector("h1");
+    var ogTitle = document.querySelector('meta[property="og:title"], meta[name="og:title"]');
+    var t = ((h1 && h1.textContent) || "").trim() || (ogTitle && ogTitle.content) || document.title || "";
+    if (t) out.title = String(t).trim();
+  } catch (e) {} }
+  if (!out.artwork) { try {
+    var ogImage = document.querySelector('meta[property="og:image"], meta[name="og:image"]');
+    if (ogImage && ogImage.content) { try { out.artwork = new URL(ogImage.content, document.baseURI || location.href).toString(); } catch (e) { out.artwork = ogImage.content; } }
+  } catch (e) {} }
+  return out;
+})()`;
 
 export class WebHostCore {
   #desc: WebAppDescription;
@@ -239,28 +287,45 @@ export class WebHostCore {
     const adapter = this.#desc.playback;
     const now = Date.now();
     const askTracks = !!adapter?.tracks && now - this.#tracksAt >= TRACKS_EVERY_MS;
+    const adapterSeeks = !!adapter?.seek;
+    const probeOptions = {
+      tracks: askTracks ? adapter!.tracks!() : undefined,
+      active: adapter?.active?.(),
+      ad: adapter?.ad?.(),
+      speeds: adapter?.speeds,
+      artwork: adapter?.artwork?.(),
+      title: adapter?.title?.(),
+      id: adapter?.titleId?.(),
+      prompt: adapter?.prompt?.(),
+    };
+    const probe = playbackProbe({
+      ...probeOptions,
+      // A plain HTML5 <video> needs no adapter: seek, speed and textTracks work anyway.
+      generic: !adapterSeeks,
+    });
+    // A child frame is a plain player: no adapter, no outer-page fallback (the main frame answers title/artwork).
+    const childProbe = playbackProbe({
+      generic: !adapterSeeks,
+      fallback: false,
+    });
     this.#probing = true;
-    void this.#engine
-      .run(
-        playbackProbe({
-          tracks: askTracks ? adapter!.tracks!() : undefined,
-          active: adapter?.active?.(),
-          ad: adapter?.ad?.(),
-          speeds: adapter?.speeds,
-          artwork: adapter?.artwork?.(),
-          title: adapter?.title?.(),
-          id: adapter?.titleId?.(),
-          prompt: adapter?.prompt?.(),
-        }),
-      )
+    void this.#probeAcrossFrames(probe, childProbe)
       .then((answer) => {
         if (!this.#engine.visible()) return;
         const found = (answer ?? undefined) as PlaybackReport | undefined;
+        const foundTracks = (answer as { tracks?: TrackReport } | undefined)?.tracks;
         if (askTracks) {
           this.#tracksAt = now;
-          this.#tracks = found?.tracks as TrackReport | undefined;
+          this.#tracks = foundTracks;
         }
-        const report = composeReport(found, this.#tracks, !!adapter?.seek, this.#desc.artworkHosts);
+        const tracks = foundTracks ?? this.#tracks;
+        const report = composeReport(
+          found,
+          tracks,
+          adapterSeeks,
+          this.#desc.artworkHosts,
+          !adapterSeeks,
+        );
         // An ad is not the title: no address to resume.
         const resume =
           report && !report.ad && this.#desc.resume?.(this.#engine.url(), report.position);
@@ -270,6 +335,30 @@ export class WebHostCore {
       .finally(() => {
         this.#probing = false;
       });
+  }
+
+  /**
+   * Runs `probe` in the main frame; when it finds no video there, probes each child `<iframe>`
+   * (cross-origin included) via `engine.runFrames`, picking the frame's best. `probe` in the child
+   * carries no adapter and no outer-page fallback, so a plain `<video>` player iframe is enough.
+   */
+  async #probeAcrossFrames(probe: string, childProbe: string): Promise<unknown> {
+    const main = await this.#engine.run(probe).catch(() => undefined);
+    if (main) return main;
+    if (!this.#engine.runFrames) return undefined;
+    // Probe every child <iframe> (cross-origin included); main already said no. Keep outer-page title/artwork from the main frame.
+    const answers = await this.#engine.runFrames(childProbe).catch(() => [] as unknown[]);
+    const child = answers.find((a) => a != null);
+    if (!child) return undefined;
+    return mergeOuter(child as PlaybackReport, await this.#outerPage().catch(() => ({})));
+  }
+
+  /** The outer page's `navigator.mediaSession` + `h1`/`og:title`/`<title>`/`og:image`, for a video inside a child frame. */
+  async #outerPage(): Promise<{ title?: string; artwork?: string }> {
+    const answer = (await this.#engine.run(OUTER_PAGE_SCRIPT).catch(() => ({}))) as
+      | { title?: string; artwork?: string }
+      | undefined;
+    return answer ?? {};
   }
 
   #reportPlayback(next: PlaybackReport | undefined): void {
@@ -282,9 +371,17 @@ export class WebHostCore {
     void this.#engine.run(script).catch(() => {});
   }
 
+  /** Runs `script` in every frame when the engine can (a video may be in a child <iframe>); else the main frame. */
+  #dispatch(script: string): void {
+    if (this.#engine.runFrames) void this.#engine.runFrames(script).catch(() => {});
+    else this.#run(script);
+  }
+
   seekTo(seconds: number): void {
     const script = this.#desc.playback?.seek?.(seconds);
-    if (script) this.#run(script);
+    if (script) return this.#run(script);
+    // No adapter seek: a plain HTML5 <video> seeks `currentTime`, in whichever frame holds it.
+    this.#dispatch(html5SeekScript(seconds));
   }
 
   pressPrompt(id: PromptId): void {
@@ -294,12 +391,16 @@ export class WebHostCore {
 
   setSpeed(speed: number): void {
     const script = this.#desc.playback?.setSpeed?.(speed);
-    if (script) this.#run(script);
+    if (script) return this.#run(script);
+    // No adapter speed: a plain HTML5 <video> `playbackRate`, in whichever frame holds it.
+    this.#dispatch(html5SetSpeedScript(speed));
   }
 
   setTrack(kind: TrackKind, id: string): void {
     const script = this.#desc.playback?.setTrack?.(kind, id);
-    if (script) this.#run(script);
+    if (script) return this.#run(script);
+    // No adapter tracks: a plain HTML5 <video> `textTracks` / `audioTracks`, in whichever frame holds it.
+    this.#dispatch(html5SetTrackScript(kind, id));
   }
 
   playPause(): void {
@@ -358,7 +459,8 @@ export class WebHostCore {
    * OK after the last press). j/l, media fast-forward keys and bare arrows do not seek in YouTube's TV player.
    */
   seekBy(seconds: number): void {
-    const target = this.#desc.playback?.seek ? skipTarget(this.#report, seconds) : undefined;
+    const seekable = !!this.#desc.playback?.seek || this.#report?.canSeek === true;
+    const target = seekable ? skipTarget(this.#report, seconds) : undefined;
     if (target !== undefined) return this.seekTo(target);
     // Keys for the player, not for Couch's focus layer (which would move its highlight over the bar).
     if (this.#desc.focus) {

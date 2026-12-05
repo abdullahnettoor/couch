@@ -13,6 +13,7 @@ import {
   type AddedWebAppRecord,
 } from "./added-apps.ts";
 import { MemoryStore } from "../ports/store.ts";
+import { ContinueApps } from "../core/continue-apps.ts";
 
 const record: AddedWebAppRecord = {
   id: "streaming-example-com",
@@ -20,6 +21,52 @@ const record: AddedWebAppRecord = {
   label: "streaming.example.com",
   url: "https://streaming.example.com/watch",
 };
+
+describe("Continue watching for an Added Web App", () => {
+  const origin = new URL(record.url).origin;
+  const desc = addedWebAppDescription(record);
+
+  test("a watch address distinct from home is a resume address (t= time dropped)", () => {
+    expect(desc.resume!(`${origin}/watch/episode-1`, 0)).toBe(`${origin}/watch/episode-1`);
+    expect(desc.resume!(`${origin}/watch/episode-1?t=30`, 30)).toBe(`${origin}/watch/episode-1`);
+    expect(desc.resume!(`${origin}/watch/episode-1?v=1`, 0)).toBe(`${origin}/watch/episode-1?v=1`);
+  });
+
+  test("the App's home URL is not a watch address", () => {
+    expect(desc.resume!(record.url, 0)).toBeUndefined();
+    expect(desc.resume!(`${origin}${new URL(record.url).pathname}`, 0)).toBeUndefined();
+  });
+
+  test("another origin, non-https, or a non-URL is not", () => {
+    expect(desc.resume!("https://evil.example/watch/1", 0)).toBeUndefined();
+    expect(desc.resume!(`http://${new URL(origin).host}/watch/1`, 0)).toBeUndefined();
+    expect(desc.resume!("not a url", 0)).toBeUndefined();
+  });
+
+  test("records Continue watching for playback on a watch URL distinct from home", () => {
+    const store = new MemoryStore();
+    const apps = new ContinueApps(store);
+    const url = `${origin}/watch/episode-1`;
+    const resume = desc.resume!(url, 45)!;
+    apps.report(
+      "myapp",
+      { position: 45, duration: 600, paused: false, title: "Episode 1", resume },
+      1,
+    );
+    expect(apps.entries()).toHaveLength(1);
+    expect(apps.entries()[0]).toMatchObject({
+      app: "myapp",
+      url,
+      title: "Episode 1",
+      position: 45,
+      duration: 600,
+    });
+  });
+
+  test("artwork may come from the App's own host", () => {
+    expect(desc.artworkHosts).toContain(new URL(origin).hostname.replace(/^www\./i, ""));
+  });
+});
 
 describe("Added Web App persistence", () => {
   test("kind marks it apart from built-ins", () => {

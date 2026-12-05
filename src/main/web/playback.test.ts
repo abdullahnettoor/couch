@@ -216,3 +216,133 @@ describe("skipTarget", () => {
     expect(skipTarget(undefined, 10)).toBeUndefined();
   });
 });
+
+describe("a plain HTML5 <video> (no playback adapter)", () => {
+  function rich(over: Record<string, unknown> = {}) {
+    const video: any = {
+      currentTime: 5,
+      duration: 600,
+      paused: false,
+      readyState: 4,
+      width: 1280,
+      height: 720,
+      playbackRate: 1,
+      textTracks: [],
+      getBoundingClientRect: () => ({ width: 1280, height: 720 }),
+      ...over,
+    };
+    const sandbox: any = {
+      innerWidth: 1280,
+      innerHeight: 720,
+      document: {
+        querySelectorAll: (sel: string) => (sel === "video" ? [video] : []),
+        querySelector: () => null,
+      },
+      navigator: {},
+    };
+    sandbox.window = sandbox;
+    vm.createContext(sandbox);
+    return vm.runInContext(playbackProbe({ generic: true }), sandbox) as Promise<any>;
+  }
+
+  test("reports speed, speeds, canSeek and textTracks subtitles", async () => {
+    const r = await rich({
+      playbackRate: 1.5,
+      textTracks: [
+        { kind: "subtitles", id: "en", label: "English", language: "en", mode: "showing" },
+        { kind: "captions", id: "c", label: "CC", mode: "disabled" },
+        { kind: "chapters", id: "ch", label: "Chapters", mode: "showing" },
+      ],
+    });
+    expect(r.speed).toBe(1.5);
+    expect(r.speeds).toEqual([0.5, 0.75, 1, 1.25, 1.5, 2]);
+    expect(r.canSeek).toBe(true);
+    expect(r.tracks).toEqual({
+      subtitles: [
+        { id: "en", label: "English", on: true, lang: "en" },
+        { id: "c", label: "CC", on: false },
+      ],
+      audio: [],
+      canSeek: true,
+    });
+  });
+});
+
+describe("outer-page title/artwork fallback when navigator.mediaSession is empty", () => {
+  function page(over: { document?: any; mediaSession?: any } = {}) {
+    const sandbox: any = {
+      innerWidth: 1280,
+      innerHeight: 720,
+      document: {
+        title: "",
+        querySelectorAll: (sel: string) =>
+          sel === "video"
+            ? [
+                {
+                  currentTime: 5,
+                  duration: 600,
+                  paused: false,
+                  readyState: 4,
+                  width: 1280,
+                  height: 720,
+                  getBoundingClientRect: () => ({ width: 1280, height: 720 }),
+                },
+              ]
+            : [],
+        querySelector: () => null,
+        ...over.document,
+      },
+      navigator: { mediaSession: over.mediaSession },
+    };
+    sandbox.window = sandbox;
+    vm.createContext(sandbox);
+    return vm.runInContext(playbackProbe(), sandbox) as Promise<any>;
+  }
+
+  test("h1 first", async () => {
+    const r = await page({
+      document: {
+        querySelector: (sel: string) => (sel === "h1" ? { textContent: "  The Show  " } : null),
+      },
+    });
+    expect(r.title).toBe("The Show");
+  });
+
+  test("then og:title", async () => {
+    const r = await page({
+      document: {
+        querySelector: (sel: string) => (sel.includes("og:title") ? { content: "OG Title" } : null),
+      },
+    });
+    expect(r.title).toBe("OG Title");
+  });
+
+  test("then <title>", async () => {
+    const r = await page({ document: { title: "Document Title" } });
+    expect(r.title).toBe("Document Title");
+  });
+
+  test("artwork from og:image", async () => {
+    const r = await page({
+      document: {
+        querySelector: (sel: string) =>
+          sel.includes("og:image") ? { content: "/img/cover.jpg" } : null,
+      },
+    });
+    expect(r.artwork).toBe("/img/cover.jpg");
+  });
+
+  test("a non-empty mediaSession wins", async () => {
+    const r = await page({
+      mediaSession: {
+        metadata: {
+          title: "Session",
+          artwork: [{ src: "https://img.example/a.jpg", sizes: "512x512" }],
+        },
+      },
+      document: { title: "Document Title" },
+    });
+    expect(r.title).toBe("Session");
+    expect(r.artwork).toBe("https://img.example/a.jpg");
+  });
+});
