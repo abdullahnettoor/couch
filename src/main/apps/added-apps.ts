@@ -33,7 +33,17 @@ export interface AddedWebAppRecord {
   spaceId?: string;
   /** Persisted probed site config from the deterministic add-time probe (Ticket #89). */
   site?: ProbedSiteConfig;
+  /**
+   * Where `label` came from. Re-scan may replace a `"fallback"`/`"gate"` title, never a
+   * `"user"`-chosen or `"probed"` one. Absent on records written before this field existed.
+   */
+  labelSource?: AddedLabelSource;
+  /** The household manually renamed this App; Re-scan never overwrites its name or icon. */
+  renamed?: boolean;
 }
+
+/** Provenance of an Added Web App's `label`. */
+export type AddedLabelSource = "fallback" | "gate" | "probed" | "user";
 
 /** The Chromium partition for an Added Web App: `persist:app-<id>`, composable to `persist:<spaceId>:app-<id>`. */
 export function addedAppPartition(id: string, spaceId?: string): string {
@@ -68,6 +78,8 @@ function parseRecord(entry: unknown): AddedWebAppRecord | undefined {
     label,
     url: e.url,
     ...(typeof e.spaceId === "string" && e.spaceId ? { spaceId: e.spaceId } : {}),
+    ...(isLabelSource(e.labelSource) ? { labelSource: e.labelSource } : {}),
+    ...(e.renamed === true ? { renamed: true } : {}),
     ...(parseSite(e.site) ? { site: parseSite(e.site) } : {}),
   };
 }
@@ -95,6 +107,10 @@ function parseSite(value: unknown): ProbedSiteConfig | undefined {
     if (focus.selectors || focus.layout) site.focus = focus;
   }
   return Object.keys(site).length ? site : undefined;
+}
+
+function isLabelSource(value: unknown): value is AddedLabelSource {
+  return value === "fallback" || value === "gate" || value === "probed" || value === "user";
 }
 
 /** The default name for an added site: its host, without `www.`. */

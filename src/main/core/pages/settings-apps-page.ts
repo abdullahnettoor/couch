@@ -16,6 +16,7 @@ import {
   PLAYBACK_APP,
   REMOVE_APP,
   RENAME_APP,
+  RESCAN_APP,
   SIGN_IN_APP,
   type HomeApps,
 } from "../home-apps.ts";
@@ -50,6 +51,8 @@ export interface SettingsAppsHost {
   canAddApps(): boolean;
   /** Begin renaming an Added Web App inline. */
   renameApp(id: string): void;
+  /** Re-scan an Added Web App's live page in place, without reloading. */
+  rescanApp(id: string): void;
   /** Wipe an Added Web App's partition. */
   clearAppData(id: string): void;
   /** Remove an Added Web App. */
@@ -157,6 +160,10 @@ export class SettingsAppsPage implements Page {
     }
     if (action.startsWith(RENAME_APP)) {
       this.#h.renameApp(action.slice(RENAME_APP.length));
+      return true;
+    }
+    if (action.startsWith(RESCAN_APP)) {
+      this.#h.rescanApp(action.slice(RESCAN_APP.length));
       return true;
     }
     if (action.startsWith(CLEAR_DATA_APP)) {

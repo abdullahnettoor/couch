@@ -3,6 +3,7 @@ import type { TextSize } from "../../shared/text-size.ts";
 import type { YouTube, YouTubeEvent } from "../ports/youtube.ts";
 import { ADDED_APP_KIND } from "./added-apps.ts";
 import type { App, AppEvent, AppKey, AppKind, AppTyping } from "./app.ts";
+import type { AddedWebAppRecord } from "./added-apps.ts";
 
 /** A Back sent to the page that changed no route within this long counts as already at home. */
 const BACK_SETTLE_MS = 800;
@@ -18,11 +19,13 @@ export class AddedWebApp implements App {
   readonly showVolume = true;
   readonly showSkip = false;
   /** Typing passthrough; offered when the probed site has a search (`searchUrlFor`, Ticket #89). */
-  readonly typing: AppTyping | undefined;
+  typing: AppTyping | undefined;
   #port: YouTube;
   #clock: { now(): number };
   #home = true;
   #route: string | undefined;
+  /** The page's address as last reported by route events. */
+  #url: string | undefined;
   #backAt: number | undefined;
   #listeners = new Set<(event: AppEvent) => void>();
 
@@ -57,6 +60,7 @@ export class AddedWebApp implements App {
       if (key === this.#route) return;
       this.#route = key;
       this.#home = event.home;
+      if (event.url) this.#url = event.url;
       this.#backAt = undefined;
     });
   }
@@ -107,6 +111,10 @@ export class AddedWebApp implements App {
   openAt(url: string): void {
     this.#port.openAt(url);
   }
+  /** The page currently open in the App, as last reported; used by in-place Re-scan. */
+  currentUrl(): string | undefined {
+    return this.#url;
+  }
   get supportsTextSize(): boolean {
     return this.#port.supportsTextSize === true;
   }
@@ -131,6 +139,20 @@ export class AddedWebApp implements App {
   onEvent(listener: (event: AppEvent) => void): () => void {
     this.#listeners.add(listener);
     return () => void this.#listeners.delete(listener);
+  }
+
+  /** Re-scan in place (no reload): refreshed name + probed search. */
+  applyRecord(record: AddedWebAppRecord): void {
+    this.label = record.label;
+    const searchUrlFor = record.site?.searchUrlFor;
+    this.typing = searchUrlFor
+      ? {
+          label: `Search ${record.label}`,
+          submitSearch: (text: string) => this.#port.submitSearch(text),
+          showSearchBar: (text: string | undefined) => this.#port.showSearchBar(text),
+          captureText: (on: boolean) => this.#port.captureText(on),
+        }
+      : undefined;
   }
 
   /** The web host, so the caller can tear it down (`ElectronWebApp.dispose`). */

@@ -147,6 +147,16 @@ export class WebHostCore {
     this.#page = page ?? this.#desc.route.idle;
   }
 
+  /**
+   * Re-scan in place (no reload): swap in a refreshed description — focus hints, search, settled
+   * home origin — keeping the loaded page. Route tracking restarts from the current page.
+   */
+  applySite(desc: WebAppDescription): void {
+    this.#desc = desc;
+    this.#page = desc.route.idle;
+    this.#routes = desc.route.tracker();
+  }
+
   /** Tells the core whether the App is on its home screen (a Short keeps Home's URL, so the page state is part of it). */
   syncRoute(url: string): void {
     const route = this.#routes.update(url, this.#page);

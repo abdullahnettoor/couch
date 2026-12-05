@@ -201,6 +201,8 @@ export interface App extends SoundSink {
   setSpeed?(speed: number): void;
   /** Opens the App at this address (a resume URL it built), when it is on the App's own origin; call before `show()` so the first load goes there. Absent when the App can't. */
   openAt?(url: string): void;
+  /** The page currently open in the App, when it can tell (used by in-place Re-scan); absent otherwise. */
+  currentUrl?(): string | undefined;
   /** The App can change its Text size (a web App whose page declares a target width). Absent or false: it can't. */
   readonly supportsTextSize?: boolean;
   /** Sets the Text size; does nothing for an App that doesn't support it. */
