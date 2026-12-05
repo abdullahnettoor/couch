@@ -477,7 +477,14 @@ export interface ScreenPayload {
   /** Settings and the YouTube add-ons page: each add-on and whether it is on. */
   addons?: Array<{ id: string; label: string; description: string; on: boolean }>;
   /** Every App with whether Home shows it, in Home order (Store key `home.apps`). */
-  homeApps?: Array<{ id: string; label: string; icon: string; shown: boolean; beta?: true }>;
+  homeApps?: Array<{
+    id: string;
+    label: string;
+    icon: string;
+    shown: boolean;
+    beta?: true;
+    kind?: "built-in" | "added";
+  }>;
   /** Settings: the listener's login item and whether a listener is running now. */
   listener?: { available: boolean; on: boolean; running: boolean };
   /** Present for library, folder and libraryFolders. */
@@ -485,7 +492,7 @@ export interface ScreenPayload {
   /** Present on the show page. */
   show?: ShowPagePayload;
   /** The Screen's own keyboard is typing for this purpose (never the text itself). */
-  screenTyping?: "librarySearch" | "tmdbKey" | "search";
+  screenTyping?: "librarySearch" | "tmdbKey" | "search" | "appUrl" | "appName";
   /** Present on the Library search. */
   search?: LibrarySearchPayload;
   /** Present on the Fix match list. */
@@ -558,7 +565,7 @@ export interface RemoteSnapshot {
   view: View;
   layout: RemoteLayout;
   /** Idle only (nothing playing): the Apps Home shows, in order, for the Remote's quick actions (command `openApp`). */
-  apps?: Array<{ id: string; label: string; icon: string }>;
+  apps?: Array<{ id: string; label: string; icon: string; kind?: "built-in" | "added" }>;
   /** Home only, when a video is in progress. */
   continueCard?: RemoteContinueCard;
   typeAvailable: boolean;

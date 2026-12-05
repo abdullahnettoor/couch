@@ -11,6 +11,9 @@ import type { Source } from "../core.ts";
 
 type Direction = "up" | "down" | "left" | "right";
 
+/** What a Page can start typing for. */
+export type TypingPurpose = "librarySearch" | "tmdbKey" | "appUrl" | "appName";
+
 /** What Back does on a Page. `label` is the "‹ Settings" text; `act` goes there. */
 export interface PageBack {
   label?: string;
@@ -65,7 +68,7 @@ export interface PageContext {
   /** The key of the current view's focus (a folder has one per path). */
   viewKey(): string;
   /** Starts a typing session for a Page's own purpose; `by` is the phone, or the Screen. */
-  startTyping(by: RemoteId, purpose: "librarySearch" | "tmdbKey"): void;
+  startTyping(by: RemoteId, purpose: TypingPurpose): void;
   /** Ends the typing session without cancelling anything. */
   stopTyping(): void;
   /** Plays an Interface sound. */

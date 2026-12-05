@@ -154,7 +154,12 @@ export interface AppWelcome {
  * A web App: a full-screen web view core hands the Screen to. While it is the front App, core
  * sends it the D-pad, OK, Back, play/pause, seek and typing; everything App-specific lives behind this.
  */
+/** What kind of App this is: a built-in, or an Added Web App the household added. */
+export type AppKind = "built-in" | "added";
+
 export interface App extends SoundSink {
+  /** `"added"` for an Added Web App; absent or `"built-in"` for a built-in. */
+  readonly kind?: AppKind;
   /** Present when Settings → Apps → Playback offers a choice of engine for this App. */
   readonly playback?: AppPlayback;
   /** Present when the App asks a one-time question before it first loads. */

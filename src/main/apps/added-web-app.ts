@@ -1,0 +1,131 @@
+import type { Confirmation, PromptId, TrackKind } from "../../shared/protocol.ts";
+import type { TextSize } from "../../shared/text-size.ts";
+import type { YouTube, YouTubeEvent } from "../ports/youtube.ts";
+import { ADDED_APP_KIND } from "./added-apps.ts";
+import type { App, AppEvent, AppKey, AppKind, AppTyping } from "./app.ts";
+
+/** A Back sent to the page that changed no route within this long counts as already at home. */
+const BACK_SETTLE_MS = 800;
+
+/**
+ * An Added Web App as a first-class `App`: a household-added streaming site on its own Chromium
+ * (the host it wraps), Back going back in the page's history, and a renameable label.
+ */
+export class AddedWebApp implements App {
+  readonly kind: AppKind = ADDED_APP_KIND;
+  readonly id: string;
+  label: string;
+  readonly showVolume = true;
+  readonly showSkip = false;
+  /** Typing passthrough is offered only when the page has a search (added apps have none until probing lands). */
+  readonly typing: AppTyping | undefined;
+  #port: YouTube;
+  #clock: { now(): number };
+  #home = true;
+  #route: string | undefined;
+  #backAt: number | undefined;
+  #listeners = new Set<(event: AppEvent) => void>();
+
+  constructor(
+    port: YouTube,
+    id: string,
+    label: string,
+    clock: { now(): number },
+    options: { typing?: AppTyping } = {},
+  ) {
+    this.#port = port;
+    this.#clock = clock;
+    this.id = id;
+    this.label = label;
+    this.typing = options.typing;
+    port.onEvent((event: YouTubeEvent) => {
+      if (event.type === "backHandled") {
+        this.#backAt = undefined;
+        return;
+      }
+      if (event.type !== "route") return this.#emit(event);
+      const key = `${event.home}|${event.url ?? ""}`;
+      if (key === this.#route) return;
+      this.#route = key;
+      this.#home = event.home;
+      this.#backAt = undefined;
+    });
+  }
+
+  #emit(event: AppEvent): void {
+    for (const l of this.#listeners) l(event);
+  }
+
+  back(): "leave" | "handled" {
+    const now = this.#clock.now();
+    const stuck = this.#backAt !== undefined && now - this.#backAt >= BACK_SETTLE_MS;
+    if (stuck || this.#home) {
+      this.#backAt = undefined;
+      return "leave";
+    }
+    this.#backAt = now;
+    this.#port.sendKey("back");
+    return "handled";
+  }
+
+  show(note?: string): void {
+    this.#port.show(note);
+  }
+  hide(): void {
+    this.#port.hide();
+  }
+  sendKey(key: AppKey): void {
+    this.#port.sendKey(key);
+  }
+  playPause(): void {
+    this.#port.playPause();
+  }
+  seekBy(seconds: number): void {
+    this.#port.seekBy(seconds);
+  }
+  seekTo(seconds: number): void {
+    this.#port.seekTo?.(seconds);
+  }
+  setTrack(kind: TrackKind, id: string): void {
+    this.#port.setTrack?.(kind, id);
+  }
+  pressPrompt(id: PromptId): void {
+    this.#port.pressPrompt?.(id);
+  }
+  setSpeed(speed: number): void {
+    this.#port.setSpeed?.(speed);
+  }
+  openAt(url: string): void {
+    this.#port.openAt(url);
+  }
+  get supportsTextSize(): boolean {
+    return this.#port.supportsTextSize === true;
+  }
+  setTextSize(size: TextSize): void {
+    this.#port.setTextSize?.(size);
+  }
+  drawVolume(percent: number | undefined): void {
+    this.#port.showVolume(percent);
+  }
+  showConfirm(confirm: Confirmation | undefined): void {
+    this.#port.showConfirm(confirm);
+  }
+  setVolume(percent: number): void {
+    this.#port.setVolume(percent);
+  }
+  setOutputDevice(name: string | undefined): Promise<boolean> {
+    return this.#port.setOutputDevice(name);
+  }
+  restart(): void {
+    this.#port.restart();
+  }
+  onEvent(listener: (event: AppEvent) => void): () => void {
+    this.#listeners.add(listener);
+    return () => void this.#listeners.delete(listener);
+  }
+
+  /** The web host, so the caller can tear it down (`ElectronWebApp.dispose`). */
+  get host(): YouTube {
+    return this.#port;
+  }
+}

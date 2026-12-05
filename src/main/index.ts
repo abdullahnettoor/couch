@@ -24,6 +24,7 @@ import { revealScreen } from "./reveal.ts";
 import { systemClock } from "./ports/clock.ts";
 import { createElectronMac } from "./ports/electron-mac.ts";
 import { ElectronWebApp } from "./web/electron-web-app.ts";
+import { ElectronDynamicApps } from "./web/electron-dynamic-apps.ts";
 import { resolveWebKitStore } from "./web/webkit-stores.ts";
 import { createAppSignIn } from "./web/app-sign-in.ts";
 import { couchOverlayOpen } from "./web/webkit-input.ts";
@@ -412,6 +413,10 @@ async function createScreen(): Promise<void> {
     player,
     updates,
     apps: [youtubeApp, netflixApp, bitchordApp],
+    dynamicApps: new ElectronDynamicApps(win!, systemClock, {
+      unloader,
+      chromeVersion: process.versions.chrome,
+    }),
     mac,
     clock: systemClock,
     store,
