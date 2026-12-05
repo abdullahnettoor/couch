@@ -178,6 +178,7 @@ describe("Settings Pages Back", () => {
         addons: () => [],
         canAddApps: () => false,
         renameApp: () => {},
+        rescanApp: () => {},
         clearAppData: () => {},
         removeApp: () => {},
       }),
