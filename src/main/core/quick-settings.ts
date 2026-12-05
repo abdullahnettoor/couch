@@ -35,6 +35,10 @@ export interface QuickSettingsHost {
   stepTextSize(delta: number): void;
   stepVolume(delta: number): void;
   toggleMute(): void;
+  /** An Added Web App is in front, so Re-scan makes sense. */
+  canRescan(): boolean;
+  /** Re-scan the Added Web App in front, in place, without reloading. */
+  rescan(): void;
   /** Whether Picture off is on right now. */
   pictureIsOff(): boolean;
   setPictureOff(on: boolean): void;
@@ -117,6 +121,7 @@ export class QuickSettings {
       ...(this.#h.playing()
         ? [{ id: "picture", label: this.#h.pictureIsOff() ? "Picture on" : "Picture off" }]
         : []),
+      ...(this.#h.canRescan() ? [{ id: "rescan", label: "Re-scan" }] : []),
       { id: "settings", label: "All settings" },
     ];
     return [...outputs, ...rows.map((row, i) => ({ ...row, r: outputs.length + i, c: 0 }))];
@@ -208,6 +213,8 @@ export class QuickSettings {
     else if (item.id === "picture") {
       this.close();
       this.#h.setPictureOff(!this.#h.pictureIsOff());
+    } else if (item.id === "rescan") {
+      this.#h.rescan(); // in place, without reloading; the drawer stays open
     } else if (item.id === "settings") {
       this.close();
       this.#h.openSettings();

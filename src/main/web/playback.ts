@@ -1,11 +1,11 @@
 import type { PlaybackReport } from "../apps/app.ts";
-import { PAGE_MEDIA_LOOKUP } from "./page-media.ts";
+import { COUCH_BEST_VIDEO, PAGE_MEDIA_LOOKUP } from "./page-media.ts";
 import type { TrackList } from "../../shared/protocol.ts";
 
 export type { PlaybackReport };
 
-/** A video narrower than this share of the window is a preview or thumbnail, not what is playing. */
-const MAIN_VIDEO_SHARE = 0.4;
+/** The speeds a plain HTML5 `<video>` offers (its `playbackRate` can be any value; these are the picks). */
+export const GENERIC_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
 /**
  * Page script (an async expression) that finds the page's playing video and the site's
@@ -23,21 +23,19 @@ export function playbackProbe(
     id?: string;
     speeds?: number[];
     prompt?: string;
+    /** Read a plain HTML5 `<video>`: `playbackRate`, `textTracks`, and the outer-page title/artwork fallback (`h1`, `og:title`, `<title>`, `og:image`) when `navigator.mediaSession` is empty. */
+    generic?: boolean;
+    /** Add `navigator.mediaSession` + `h1`/`og:title`/`<title>`/`og:image` title/artwork fallback; off for a child frame probed on its own (the outer page answers then). */
+    fallback?: boolean;
   } = {},
 ): string {
-  const { tracks, active, ad, artwork, title, id, speeds, prompt } = options;
+  const { tracks, active, ad, artwork, title, id, speeds, prompt, generic, fallback } = options;
+  const fallbacks = fallback !== false;
   return `(async () => {
   ${PAGE_MEDIA_LOOKUP}
+  ${COUCH_BEST_VIDEO}
   ${active ? `try { if (!(${active})) return undefined; } catch (e) { return undefined; }` : ""}
-  var area = window.innerWidth * window.innerHeight;
-  var best = null, bestArea = 0;
-  Array.prototype.forEach.call(document.querySelectorAll("video"), function (v) {
-    if (!(v.readyState > 0) || !isFinite(v.duration) || !(v.duration > 0)) return;
-    var r = v.getBoundingClientRect();
-    var a = r.width * r.height;
-    if (a < area * ${MAIN_VIDEO_SHARE} || a <= bestArea) return;
-    best = v; bestArea = a;
-  });
+  var best = couchBestVideo();
   if (!best) best = couchOutsidePlayer();
   if (!best) return undefined;
   var report = {
@@ -47,7 +45,9 @@ export function playbackProbe(
   };
   if (best.ended) report.ended = true;
   ${speeds?.length ? `report.speed = best.playbackRate || 1; report.speeds = ${JSON.stringify(speeds)};` : ""}
-  try {
+  ${
+    fallbacks
+      ? `try {
     var meta = navigator.mediaSession && navigator.mediaSession.metadata;
     if (meta) {
       if (meta.title) report.title = String(meta.title);
@@ -59,13 +59,38 @@ export function playbackProbe(
       });
       if (pic) report.artwork = pic;
     }
-  } catch (e) {}
+  } catch (e) {}`
+      : ""
+  }
   ${ad ? `try { if (${ad}) report.ad = true; } catch (e) {}` : ""}
   ${title ? `if (!report.title) { try { var named = ${title}; if (typeof named === "string" && named) report.title = named; } catch (e) {} }` : ""}
   ${id ? `try { var own_id = ${id}; if (typeof own_id === "string" && own_id) report.id = own_id; } catch (e) {}` : ""}
   ${artwork ? `if (!report.artwork) { try { var own = ${artwork}; if (typeof own === "string") report.artwork = own; } catch (e) {} }` : ""}
   ${prompt ? `try { var p = ${prompt}; if (p && typeof p.label === "string") report.prompt = { id: p.id, label: p.label }; } catch (e) {}` : ""}
   ${tracks ? `try { var t = await (${tracks}); if (t) report.tracks = t; } catch (e) {}` : ""}
+  ${
+    fallbacks
+      ? `
+  if (!report.title) { try {
+    var h1 = document.querySelector("h1");
+    var ogTitle = document.querySelector('meta[property="og:title"], meta[name="og:title"]');
+    var t = ((h1 && h1.textContent) || "").trim() || (ogTitle && ogTitle.content) || document.title || "";
+    if (t) report.title = String(t).trim();
+  } catch (e) {} }
+  if (!report.artwork) { try {
+    var ogImage = document.querySelector('meta[property="og:image"], meta[name="og:image"]');
+    if (ogImage && ogImage.content) { try { report.artwork = new URL(ogImage.content, document.baseURI || location.href).toString(); } catch (e) { report.artwork = ogImage.content; } }
+  } catch (e) {} }`
+      : ""
+  }
+  ${
+    generic
+      ? `
+  try { report.speed = best.playbackRate || 1; report.speeds = ${JSON.stringify(GENERIC_SPEEDS)}; } catch (e) {}
+  try { report.canSeek = true; } catch (e) {}
+  try { report.tracks = { subtitles: couchSubtitles(best), audio: [], canSeek: true }; } catch (e) {}`
+      : ""
+  }
   return report;
 })()`;
 }
@@ -100,15 +125,27 @@ export function composeReport(
   tracks: TrackReport | undefined,
   adapterSeeks: boolean,
   artworkHosts: string[] = [],
+  /** A plain HTML5 `<video>` needs no adapter: seek, speed and textTracks work. */
+  generic = false,
 ): PlaybackReport | undefined {
   if (!found) return undefined;
-  const { tracks: _own, artwork, ...rest } = found;
+  const { tracks: own, artwork, ...rest } = found;
+  // `tracks` from the adapter poll wins; a plain page's `textTracks` (read by the probe) fill in.
+  const effective = tracks ?? (own as TrackReport | undefined);
   return {
     ...rest,
     ...(artwork && ownArtwork(artwork, artworkHosts) ? { artwork } : {}),
-    ...(adapterSeeks && tracks?.canSeek !== false ? { canSeek: true } : {}),
-    ...(tracks?.speeds?.length ? { speed: tracks.speed ?? 1, speeds: tracks.speeds } : {}),
-    ...(tracks ? { tracks: { subtitles: tracks.subtitles, audio: tracks.audio } } : {}),
+    ...((adapterSeeks && effective?.canSeek !== false) || (generic && !adapterSeeks)
+      ? { canSeek: true }
+      : {}),
+    ...(effective?.speeds?.length
+      ? { speed: effective.speed ?? rest.speed ?? 1, speeds: effective.speeds }
+      : generic && !adapterSeeks
+        ? { speed: rest.speed ?? 1, speeds: GENERIC_SPEEDS }
+        : {}),
+    ...(effective
+      ? { tracks: { subtitles: effective.subtitles ?? [], audio: effective.audio ?? [] } }
+      : {}),
   };
 }
 

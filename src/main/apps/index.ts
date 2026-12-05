@@ -1,4 +1,5 @@
 import { iconSvg } from "../../shared/icons.ts";
+import type { AppKind } from "./app.ts";
 import { BITCHORD_MARK } from "./bitchord/icon.ts";
 import { NETFLIX_MARK } from "./netflix/icon.ts";
 import { YOUTUBE_MARK } from "./youtube/icon.ts";
@@ -18,6 +19,8 @@ export interface AppEntry {
   onByDefault?: boolean;
   /** A beta App: listed, shown and openable only while Updates are on the Beta channel. Remove this to release it to everyone. */
   beta?: boolean;
+  /** `"added"` for an Added Web App (not a built-in); absent or `"built-in"`. */
+  kind?: AppKind;
 }
 
 /** The Apps on Home, in order. Each ticket adding an App adds its entry here. */

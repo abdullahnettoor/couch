@@ -10,7 +10,16 @@ import { RESTART_APP, type AppEntry } from "../../apps/index.ts";
 import { availableWithin } from "../../apps/availability.ts";
 import { copyFromCouchToast } from "../../apps/sign-in-text.ts";
 import { PlaybackUnavailable, type App } from "../../apps/app.ts";
-import { APPS_MENU_KEY, PLAYBACK_APP, SIGN_IN_APP, type HomeApps } from "../home-apps.ts";
+import {
+  APPS_MENU_KEY,
+  CLEAR_DATA_APP,
+  PLAYBACK_APP,
+  REMOVE_APP,
+  RENAME_APP,
+  RESCAN_APP,
+  SIGN_IN_APP,
+  type HomeApps,
+} from "../home-apps.ts";
 import type { TextSize } from "../../../shared/text-size.ts";
 import { TEXT_SIZE_LABELS, stepTextSize } from "../text-size-setting.ts";
 import { backTo, type Page, type PageBack, type PageContext } from "./page.ts";
@@ -18,6 +27,8 @@ import { backTo, type Page, type PageBack, type PageContext } from "./page.ts";
 /** The Apps list's Text size row (the household default) and an App menu's own. */
 export const TEXT_SIZE_ALL = "app:textsize-all";
 export const TEXT_SIZE_APP = "app:textsize:";
+/** Settings → Apps → Add app: add an Added Web App by URL (inline screenTyping). */
+export const ADD_APP = "apps:add-app";
 
 export interface SettingsAppsHost {
   textSize: {
@@ -36,6 +47,16 @@ export interface SettingsAppsHost {
   catalog(): AppEntry[];
   /** The YouTube add-ons and whether each is on. */
   addons(): NonNullable<ScreenPayload["addons"]>;
+  /** Whether Added Web Apps are available (Beta updates On); the Add app row shows only then. */
+  canAddApps(): boolean;
+  /** Begin renaming an Added Web App inline. */
+  renameApp(id: string): void;
+  /** Re-scan an Added Web App's live page in place, without reloading. */
+  rescanApp(id: string): void;
+  /** Wipe an Added Web App's partition. */
+  clearAppData(id: string): void;
+  /** Remove an Added Web App. */
+  removeApp(id: string): void;
 }
 
 /** Settings → Apps: one row per App, and over it the menu of the App that was chosen (its own focus, its own Back). */
@@ -62,9 +83,12 @@ export class SettingsAppsPage implements Page {
       const rows = apps.grid((app) => `${SETTINGS_APP}${app}`);
       return [
         ...rows,
+        ...(this.#h.canAddApps()
+          ? [{ id: "add-app", r: rows.length, c: 0, label: "Add app", action: ADD_APP }]
+          : []),
         {
           id: "text-size",
-          r: rows.length,
+          r: rows.length + (this.#h.canAddApps() ? 1 : 0),
           c: 0,
           label: `Text size: ${TEXT_SIZE_LABELS[this.#h.textSize.defaultSize()]}`,
           action: TEXT_SIZE_ALL,
@@ -95,7 +119,7 @@ export class SettingsAppsPage implements Page {
     };
   }
 
-  action(action: string): boolean {
+  action(action: string, _source?: string): boolean {
     if (this.#h.homeApps.action(action)) return true;
     if (action.startsWith(SETTINGS_APP)) {
       const id = action.slice(SETTINGS_APP.length);
@@ -128,6 +152,26 @@ export class SettingsAppsPage implements Page {
     }
     if (action.startsWith(RESTART_APP)) {
       this.#restart(action.slice(RESTART_APP.length));
+      return true;
+    }
+    if (action === ADD_APP) {
+      this.#ctx.startTyping("screen", "appUrl");
+      return true;
+    }
+    if (action.startsWith(RENAME_APP)) {
+      this.#h.renameApp(action.slice(RENAME_APP.length));
+      return true;
+    }
+    if (action.startsWith(RESCAN_APP)) {
+      this.#h.rescanApp(action.slice(RESCAN_APP.length));
+      return true;
+    }
+    if (action.startsWith(CLEAR_DATA_APP)) {
+      this.#h.clearAppData(action.slice(CLEAR_DATA_APP.length));
+      return true;
+    }
+    if (action.startsWith(REMOVE_APP)) {
+      this.#h.removeApp(action.slice(REMOVE_APP.length));
       return true;
     }
     return false;

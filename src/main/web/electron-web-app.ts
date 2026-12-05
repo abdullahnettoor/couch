@@ -77,6 +77,8 @@ export class ElectronWebApp implements YouTube {
   #silence!: HiddenAudio;
   #guard!: BlankGuard;
   #hooks: RequestHooks;
+  /** Currently applied add-on ids (re-applied on Re-scan without reloading). */
+  #appliedAddons: string[] = [];
   #preloads: SessionPreloads;
   #ses: Session;
   #addonRequests: Array<() => void> = [];
@@ -107,6 +109,7 @@ export class ElectronWebApp implements YouTube {
             .catch(() => {}),
         focus: () => this.#view.webContents.focus(),
         visible: () => this.#visible,
+        runFrames: (script) => this.#runFrames(script),
       },
       (event) => this.#emit(event),
       { pollsRoute: true },
@@ -202,6 +205,12 @@ export class ElectronWebApp implements YouTube {
     this.#identityApplied = false;
 
     const wc = this.#view.webContents;
+    // Strict popup blocking (always on; ADR 0003): every window.open / target=_blank popup is denied — no new
+    // window, no fake-window spoofing, no popup toggle; the household is told once per attempt.
+    wc.setWindowOpenHandler?.(() => {
+      this.#emit({ type: "popupBlocked" });
+      return { action: "deny" };
+    });
     // Isolated before any zoom: in the default mode Electron keeps a zoom per origin on disk, and it would leak to this page.
     wc.setZoomMode("isolated");
     this.#applyZoom();
@@ -372,6 +381,7 @@ export class ElectronWebApp implements YouTube {
       this.#ses.setPermissionCheckHandler(null);
     }
     this.#win.contentView.removeChildView(this.#view);
+    // The view is closed; no popup hook can fire afterwards, so nothing needs clearing.
     this.#view.webContents.close();
     this.#core.reset();
     this.#core.dispose();
@@ -566,6 +576,27 @@ export class ElectronWebApp implements YouTube {
     }
   }
 
+  /**
+   * Runs `script` in every frame of the page (`webFrameMain.framesInSubtree`, the main frame and its
+   * children, cross-origin included), each frame's answer (or undefined when it throws or has none).
+   * Falls back to the main frame alone when no frame tree is available.
+   */
+  async #runFrames(script: string): Promise<unknown[]> {
+    const wc = this.#view.webContents;
+    const main = wc.mainFrame;
+    const frames = main?.framesInSubtree ?? [];
+    if (!main || frames.length === 0) {
+      try {
+        return [await wc.executeJavaScript(script)];
+      } catch {
+        return [undefined];
+      }
+    }
+    return Promise.all(
+      frames.map((frame) => frame.executeJavaScript(script).catch(() => undefined)),
+    );
+  }
+
   scrollToTop(): void {
     this.#core.scrollToTop();
   }
@@ -599,8 +630,19 @@ export class ElectronWebApp implements YouTube {
     this.#load();
   }
 
+  /**
+   * Re-scan in place (Ticket #90; no reload): apply a refreshed description — focus hints, search,
+   * settled home origin — to the running page; re-register the page-focus hook with new hints.
+   */
+  applySite(desc: WebAppDescription): void {
+    this.#desc = desc;
+    this.#core.applySite(desc);
+    if (this.#started) this.#applyAddons(this.#appliedAddons);
+  }
+
   /** The page hooks runtime, the App's own functions, then each enabled add-on's; request handlers follow the same set. */
   #applyAddons(ids: string[]): void {
+    this.#appliedAddons = [...ids];
     const on = this.#desc.addons.filter((a) => ids.includes(a.id));
     this.#preloads.set([
       { name: "Page hooks", func: PAGE_HOOKS_FUNCTION },

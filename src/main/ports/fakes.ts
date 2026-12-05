@@ -22,6 +22,9 @@ import type { DisplayInfo, Mac, OutputDevice } from "./mac.ts";
 import { RouteTracker, type PageState } from "../apps/youtube/youtube-route.ts";
 import type { YouTube, YouTubeEvent, YouTubeKey } from "./youtube.ts";
 import type { App, AppEvent, AppKey, AppSignIn, AppTyping, AppWelcome } from "../apps/app.ts";
+import { addedAppPartition, type AddedWebAppRecord } from "../apps/added-apps.ts";
+import type { DynamicApps } from "./dynamic-apps.ts";
+import type { SiteProbe, SiteProbeResult } from "./site-probe.ts";
 import type { Confirmation, PromptId, RemoteLayout, TrackKind } from "../../shared/protocol.ts";
 
 function emitter<E>() {
@@ -718,5 +721,59 @@ export class FakeUpdater implements Updater {
   }
   fail(message: string) {
     this.#emit("error", new Error(message));
+  }
+}
+
+/** A dynamic-app port that builds fake Added Web Apps and records what was wiped/removed. */
+export class FakeDynamicApps implements DynamicApps {
+  /** Every Added Web App record it was asked to construct. */
+  created: AddedWebAppRecord[] = [];
+  /** The `App`s it constructed, by id. */
+  apps = new Map<string, App>();
+  /** `clearSignInAndData` calls (ids), in order. */
+  cleared: string[] = [];
+  /** `removeApp` calls (ids), in order. */
+  removed: string[] = [];
+  /** `applyAddedApp` calls (Re-scan in-place updates), in order. */
+  applied: AddedWebAppRecord[] = [];
+  /** `makeApp` can override what an added app becomes. */
+  makeApp: (record: AddedWebAppRecord) => App = (record) =>
+    new FakeWebApp(record.id, record.label, { textSize: true });
+
+  createAddedApp(record: AddedWebAppRecord): App {
+    this.created.push(record);
+    const app = this.makeApp(record);
+    this.apps.set(record.id, app);
+    return app;
+  }
+
+  /** The Chromium partition for an Added Web App. */
+  partitionOf(id: string): string {
+    return addedAppPartition(id);
+  }
+
+  async clearSignInAndData(id: string, _partition: string): Promise<void> {
+    this.cleared.push(id);
+  }
+
+  async removeApp(id: string, _partition: string, _app: App | undefined): Promise<void> {
+    this.removed.push(id);
+    this.apps.delete(id);
+  }
+
+  applyAddedApp(record: AddedWebAppRecord): void {
+    this.applied.push(record);
+    const app = this.apps.get(record.id);
+    if (app) (app as { label: string }).label = record.label;
+  }
+}
+
+/** A fake SiteProbe (Ticket #89 fills in real probing); `result` is returned, `asked` records calls. */
+export class FakeSiteProbe implements SiteProbe {
+  asked: string[] = [];
+  result: SiteProbeResult = {};
+  async probe(url: string): Promise<SiteProbeResult> {
+    this.asked.push(url);
+    return this.result;
   }
 }
