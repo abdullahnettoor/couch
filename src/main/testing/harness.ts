@@ -26,7 +26,11 @@ import {
   FakeThumbnails,
   FakeYouTube,
   FakeUpdater,
+  FakeDynamicApps,
+  FakeSiteProbe,
 } from "../ports/fakes.ts";
+import type { DynamicApps } from "../ports/dynamic-apps.ts";
+import type { SiteProbe } from "../ports/site-probe.ts";
 import { SETUP_STEPS, type SetupStep } from "../core/setup-steps.ts";
 import { startUpdates, type Updates } from "../ports/updates.ts";
 
@@ -141,6 +145,10 @@ export interface Harness {
   store: Store;
   /** Whether the stand-in listener "answers" (flip it to simulate the listener coming or going). */
   listenerUp: { alive: boolean };
+  /** The dynamic-app port Added Web Apps are built through. */
+  dynamicApps: FakeDynamicApps;
+  /** The site-probe port. */
+  siteProbe: FakeSiteProbe;
   /** The current pairing key, as a phone would read it from the QR code. */
   pairingKey(): string;
   /** Connect a paired phone (current key unless given). */
@@ -177,6 +185,10 @@ export async function startHarness(
     loginItemOn?: boolean;
     /** The Setup step list to use instead of the real one (a fake step added to test "New in Couch"). */
     setupSteps?: SetupStep[];
+    /** The dynamic-app port for Added Web Apps (defaults to a `FakeDynamicApps`). */
+    dynamicApps?: DynamicApps;
+    /** The site-probe port for Added Web Apps (defaults to a no-op `FakeSiteProbe`). */
+    siteProbe?: SiteProbe;
   } = {},
 ): Promise<Harness> {
   const tmp = given ? undefined : mkdtempSync(join(tmpdir(), "couch-store-"));
@@ -242,6 +254,8 @@ export async function startHarness(
       fetchJson: async () => betaFeed,
       log: () => {},
     });
+  const dynamicApps = (options.dynamicApps as FakeDynamicApps | undefined) ?? new FakeDynamicApps();
+  const siteProbe = (options.siteProbe as FakeSiteProbe | undefined) ?? new FakeSiteProbe();
   const unloader = new IdleUnloader(clock, store);
   youtube.lifecycle = unloader.track("youtube", () => youtube.unload(), { loaded: true });
   netflix.lifecycle = unloader.track("netflix", () => netflix.unload());
@@ -259,6 +273,8 @@ export async function startHarness(
       new NetflixApp(netflix, clock),
       ...(options.apps ?? []).map((a) => a.app),
     ],
+    dynamicApps,
+    siteProbe,
     mac,
     clock,
     store,
@@ -305,6 +321,8 @@ export async function startHarness(
     art,
     phones,
     store,
+    dynamicApps,
+    siteProbe,
     listenerUp,
     pairingKey: () => new URL(app.core.pairingUrl).searchParams.get("key")!,
     async connectPhone(key = new URL(app.core.pairingUrl).searchParams.get("key")!) {

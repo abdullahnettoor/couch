@@ -40,7 +40,14 @@ export function syncTyping(payload: ScreenPayload, seed: string): void {
     input.type = next === "tmdbKey" ? "password" : "text";
     input.autocomplete = "off";
     input.spellcheck = false;
-    input.placeholder = next === "tmdbKey" ? "Paste your TMDB key" : "Search your Library";
+    input.placeholder =
+      next === "tmdbKey"
+        ? "Paste your TMDB key"
+        : next === "appUrl"
+          ? "Paste a website address"
+          : next === "appName"
+            ? "App name"
+            : "Search your Library";
     input.value = next === "tmdbKey" ? "" : seed;
     selection = [input.value.length, input.value.length];
     input.addEventListener("input", () => {

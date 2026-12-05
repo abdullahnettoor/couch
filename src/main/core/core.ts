@@ -24,6 +24,18 @@ import type { Clock } from "../ports/clock.ts";
 import type { Mac } from "../ports/mac.ts";
 import { pickTargetDisplay } from "../display.ts";
 import { APP_ENTRIES, OPEN_APP, type AppEntry } from "../apps/index.ts";
+import { NULL_DYNAMIC_APPS, type DynamicApps } from "../ports/dynamic-apps.ts";
+import type { SiteProbe } from "../ports/site-probe.ts";
+import {
+  ADDED_APP_KIND,
+  addedAppId,
+  hostLabel,
+  addedAppPartition,
+  normalizeAddedWebAppUrl,
+  readAddedWebApps,
+  writeAddedWebApps,
+  type AddedWebAppRecord,
+} from "../apps/added-apps.ts";
 import {
   type App,
   type AppEvent,
@@ -97,7 +109,13 @@ const phoneKey = (url: string | undefined): string | undefined =>
     ?.replace(/\.jpg$/, "");
 
 /** Views where a phone's Search button opens the Library search. */
-const TYPING_VIEW = { search: "app", tmdbKey: "details", librarySearch: "librarySearch" };
+const TYPING_VIEW = {
+  search: "app",
+  tmdbKey: "details",
+  librarySearch: "librarySearch",
+  appUrl: "settingsApps",
+  appName: "settingsApps",
+};
 type Purpose = keyof typeof TYPING_VIEW;
 const SCREEN_ONLY = [
   "focusAt",
@@ -160,6 +178,10 @@ export interface Ports {
   listener?: { publicPort: number; token: string };
   /** How the listener is told apart from "not there" right now (the real system when absent). */
   listenerProbe?: ListenerProbe;
+  /** Constructs and tears down Added Web Apps (Chromium in production, a fake in tests). */
+  dynamicApps?: DynamicApps;
+  /** Deterministic single-load site probe for Added Web Apps (Ticket #89; Ticket #87 wires the port). */
+  siteProbe?: SiteProbe;
   /** Moves the Remote server out of the listener's way and back when the login item is toggled while Couch runs. */
   frontdoor?: {
     beforeEnable(): Promise<void>;
@@ -221,6 +243,8 @@ export class Core {
   /** What Back does for the open question, when it isn't "dismiss" (the welcome's Back is an answer). */
   #confirmBack: (() => void) | undefined;
   #appsOff: Array<() => void> = [];
+  /** Per-app event unsubscribe, so removal stops listening. */
+  #appOff = new Map<string, () => void>();
   #folders: LibraryFolders;
   /** Where the playing video was started from; leaving playback returns there. */
   #playedFrom: View = "folder";
@@ -261,6 +285,10 @@ export class Core {
   #dataVersion = 0;
   /** What the phone currently typing is typing into. */
   #typingFor: Purpose | undefined;
+  /** Ids of constructed Added Web Apps. */
+  #addedApps = new Set<string>();
+  /** Which Added Web App is being renamed while a `appName` typing session runs. */
+  #appNameTarget: string | undefined;
   /** Who sent the command being handled. */
   #source: Source = "screen";
   #capturing: AppTyping | undefined;
@@ -331,6 +359,7 @@ export class Core {
         startTyping: (by, purpose) => {
           this.#state.typingBy = by;
           this.#typingFor = purpose;
+          if (purpose === "appUrl") this.#state.query = "";
         },
         stopTyping: () => {
           this.#state.typingBy = undefined;
@@ -503,6 +532,10 @@ export class Core {
       clearFailure: (id) => this.#app.failed.delete(id),
       catalog: () => this.#catalog(),
       addons: () => this.#addonsPage.rows(),
+      canAddApps: () => this.canAddApps(),
+      renameApp: (id) => this.#startRenameApp(id),
+      clearAppData: (id) => void this.clearAddedWebAppData(id),
+      removeApp: (id) => void this.removeAddedWebApp(id),
     });
     this.#home = new HomeScreenPage(contextFor("home"), {
       catalog: () => this.#catalog(),
@@ -657,6 +690,25 @@ export class Core {
       this.#appsOff.push(app.onEvent((event) => this.#onApp(app, event)));
       app.setTextSize?.(this.#textSize.of(app.id));
     }
+    // Added Web Apps are restored from persisted config; their own Chromium partitions are kept.
+    for (const record of readAddedWebApps(ports.store)) this.#registerAddedApp(record);
+  }
+
+  /** Constructs (or restores) an Added Web App and registers it like any built-in. */
+  #registerAddedApp(record: AddedWebAppRecord): App | undefined {
+    const app = this.#dynamicApps.createAddedApp(record);
+    this.#apps.set(app.id, app);
+    this.#addedApps.add(record.id);
+    const off = app.onEvent((event) => this.#onApp(app, event));
+    this.#appsOff.push(off);
+    this.#appOff.set(app.id, off);
+    app.setTextSize?.(this.#textSize.of(app.id));
+    return app;
+  }
+
+  /** The dynamic-app port, or an inert one. */
+  get #dynamicApps(): DynamicApps {
+    return this.#ports.dynamicApps ?? NULL_DYNAMIC_APPS;
   }
 
   /** Tells every App that has Text size its current size, whether or not it can apply it now. */
@@ -1099,7 +1151,7 @@ export class Core {
             apps: this.#homeApps
               .rows()
               .filter((r) => r.shown)
-              .map(({ id, label, icon }) => ({ id, label, icon })),
+              .map(({ id, label, icon, kind }) => ({ id, label, icon, ...(kind ? { kind } : {}) })),
           }
         : {}),
       ...(card
@@ -1522,6 +1574,7 @@ export class Core {
     if (this.#typingFor === "tmdbKey") this.#detailsPage.cancel();
     this.#state.typingBy = undefined;
     this.#typingFor = undefined;
+    this.#appNameTarget = undefined;
   }
 
   /** ⌘F on the Screen: type a search wherever one can be typed. */
@@ -1594,7 +1647,11 @@ export class Core {
   #type(command: Command, from: Source): void {
     const owner = this.#state.typingBy;
     if (command.command === "typeOpen") {
-      const purpose = this.#purposeFor(this.#state.view);
+      const purpose =
+        this.#purposeFor(this.#state.view) ??
+        (this.#typingFor === "appUrl" || this.#typingFor === "appName"
+          ? this.#typingFor
+          : undefined);
       if (!purpose) return this.#toast(this.#typingHint());
       // The latest of a phone and the Screen to open takes over; one phone can't take from another.
       if (owner !== undefined && owner !== from && from !== "screen" && owner !== "screen") return;
@@ -1614,6 +1671,7 @@ export class Core {
     const owner = this.#state.typingBy;
     if (purpose === "tmdbKey") return this.#detailsPage.typeKey(command, from);
     if (purpose === "librarySearch") return this.#search.type(command, from);
+    if (purpose === "appUrl" || purpose === "appName") return this.#typeAddedApp(purpose, command);
     switch (command.command) {
       case "typeOpen":
         if (owner !== undefined && owner !== from) return;
@@ -1633,6 +1691,33 @@ export class Core {
       case "typeCancel":
         if (owner !== from) return;
         this.#state.typingBy = undefined;
+        break;
+    }
+  }
+
+  /** Typing a URL to Add app, or a new name for an Added Web App. */
+  #typeAddedApp(purpose: "appUrl" | "appName", command: Command): void {
+    switch (command.command) {
+      case "typeOpen":
+        break;
+      case "typeText":
+        this.#state.query = command.args?.text ?? "";
+        break;
+      case "typeSubmit": {
+        const text = (this.#state.query ?? "").trim();
+        const target = this.#appNameTarget;
+        this.#endTyping();
+        if (purpose === "appUrl") {
+          if (text) this.addAddedWebApp(text);
+        } else if (target) {
+          this.renameAddedWebApp(target, text);
+        }
+        this.#state.query = "";
+        this.#emit();
+        break;
+      }
+      case "typeCancel":
+        this.#endTyping();
         break;
     }
   }
@@ -1915,8 +2000,106 @@ export class Core {
         icon: "",
         action: `${OPEN_APP}${a.id}`,
         web: true,
+        ...((a.kind ?? (this.#addedApps.has(a.id) ? ADDED_APP_KIND : undefined))
+          ? { kind: (a.kind ?? ADDED_APP_KIND) as AppEntry["kind"] }
+          : {}),
       }));
     return [...listed, ...extra];
+  }
+
+  /** Rename an Added Web App inline (screenTyping `appName`, seeded with its current name). */
+  #startRenameApp(id: string): void {
+    const app = this.#apps.get(id);
+    if (!app || !this.#addedApps.has(id)) return;
+    this.#state.typingBy = "screen";
+    this.#typingFor = "appName";
+    this.#appNameTarget = id;
+    this.#state.query = app.label;
+    this.#emit();
+  }
+
+  /** Whether the Added Web Apps feature is available (it rides the Beta updates channel). */
+  canAddApps(): boolean {
+    return this.#ports.updates.beta();
+  }
+
+  /**
+   * Settings → Apps → Add app: save `rawUrl` as an Added Web App with Chromium defaults, construct it,
+   * register it like any built-in, and remember it across restarts. Returns undefined when the URL
+   * can't be saved. (Site probing is Ticket #89; nothing is fetched here.)
+   */
+  addAddedWebApp(rawUrl: string, label?: string): AddedWebAppRecord | undefined {
+    if (!this.canAddApps()) return undefined;
+    const url = normalizeAddedWebAppUrl(rawUrl);
+    if (!url) return undefined;
+    const store = this.#ports.store;
+    const apps = readAddedWebApps(store);
+    const id = addedAppId(url, [...this.#apps.keys(), ...apps.map((a) => a.id)]);
+    const record: AddedWebAppRecord = {
+      id,
+      kind: ADDED_APP_KIND,
+      label: label?.trim() || hostLabel(url),
+      url,
+    };
+    apps.push(record);
+    writeAddedWebApps(store, apps);
+    this.#registerAddedApp(record);
+    // Offer it on Home (and to the Remote), like any newly added App.
+    this.#homeApps.setShown(id, true);
+    this.#emit();
+    return record;
+  }
+
+  /** Rename an Added Web App (household-chosen name); kept across restarts. */
+  renameAddedWebApp(id: string, label: string): boolean {
+    const name = label.trim();
+    const app = this.#apps.get(id);
+    if (!name || !app || !this.#addedApps.has(id)) return false;
+    const store = this.#ports.store;
+    const apps = readAddedWebApps(store);
+    const record = apps.find((a) => a.id === id);
+    if (!record) return false;
+    record.label = name;
+    writeAddedWebApps(store, apps);
+    (app as { label: string }).label = name;
+    this.#emit();
+    return true;
+  }
+
+  /** Clear sign-in & data: wipe only this Added Web App's partition; it stays added and is reloaded. */
+  async clearAddedWebAppData(id: string): Promise<void> {
+    const app = this.#apps.get(id);
+    if (!app || !this.#addedApps.has(id)) return;
+    const partition = addedAppPartition(id, spaceFor(app, this.#ports.store));
+    app.hide();
+    await this.#dynamicApps.clearSignInAndData(id, partition);
+    app.restart();
+    this.#emit();
+  }
+
+  /** Remove app: delete the Added Web App's config and its Chromium partition; it leaves Home. */
+  async removeAddedWebApp(id: string): Promise<void> {
+    const app = this.#apps.get(id);
+    if (!app || !this.#addedApps.has(id)) return;
+    const store = this.#ports.store;
+    // leave it if it's open
+    if (this.#state.app === id) this.#leavePlaybackFor("home");
+    this.#homeApps.forget(id);
+    // drop per-app keys
+    this.#textSize.clearApp(id);
+    const partition = addedAppPartition(id, spaceFor(app, this.#ports.store));
+    app.hide();
+    this.#appOff.get(id)?.();
+    this.#appOff.delete(id);
+    this.#apps.delete(id);
+    this.#addedApps.delete(id);
+    writeAddedWebApps(
+      store,
+      readAddedWebApps(store).filter((a) => a.id !== id),
+    );
+    this.#homeApps.closeMenu();
+    await this.#dynamicApps.removeApp(id, partition, app);
+    this.#emit();
   }
 
   /** The channel went to Stable while a beta App was open: the Screen goes Home. */
@@ -2156,4 +2339,9 @@ export class Core {
     this.#syncCapture();
     for (const l of [...this.#listeners]) l();
   }
+}
+
+/** The Personal Space id for an Added Web App, if any (partition `persist:<spaceId>:app-<id>`). */
+function spaceFor(app: App, store: Store): string | undefined {
+  return readAddedWebApps(store).find((a) => a.id === app.id)?.spaceId;
 }

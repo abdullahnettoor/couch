@@ -66,6 +66,12 @@ export class TextSizeSetting {
     this.#save();
   }
 
+  /** Forget an App's own choice (App removed). */
+  clearApp(id: string): void {
+    if (!this.#apps.delete(id)) return;
+    this.#save();
+  }
+
   #save(): void {
     this.#store.write(KEY, {
       ...(this.#default ? { default: this.#default } : {}),
