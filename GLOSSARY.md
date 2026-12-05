@@ -32,8 +32,16 @@ An App marked `beta` in its entry (`src/main/apps/index.ts`); BitChord is the fi
 _Avoid_: preview App, experimental App
 
 **Web App**:
-An App that is a website shown in Couch's web view (YouTube and Netflix now; later others). Couch's core talks to it only through the App interface.
+An App that is a website shown in Couch's web view — either built-in (YouTube, Netflix, BitChord) or an **Added Web App**. Couch's core talks to it only through the App interface.
 _Avoid_: channel, site
+
+**Added Web App**:
+A **Web App** the household adds from a website URL in **Settings → Apps** (**Add app**), shown on Home and the Remote as an **App** while **Beta updates** are On. It keeps its own saved sign-in and site data and can be renamed, re-scanned, cleared, or removed in Settings.
+_Avoid_: custom site, bookmark, shortcut, web shortcut
+
+**Re-scan**:
+An in-place check of an **Added Web App**'s live page (from **Quick settings** or **Settings → Apps**) that refreshes its navigation, search and home address without reloading or overwriting a household-chosen name.
+_Avoid_: re-probe, scrape, crawl
 
 **Add-on**:
 An optional change to one Web App's page, such as an ad blocker, turned on or off in Settings. Shipped with Couch; never downloaded.
@@ -68,7 +76,7 @@ The user's local video folders as presented by the Screen. Every folder is treat
 _Avoid_: media, collection, files
 
 **Continue watching**:
-Home's row (and the Remote's card for the newest) of unfinished titles, newest first: a mix of Library videos and App titles (Netflix, YouTube) that played for about 30 seconds. Home shows the newest unfinished title from each App and the newest Library video, as many as fit beside the App tiles; an older title shows when the newer one is finished or removed. A Library entry resumes from Couch's saved position; an App entry reopens the App at the title's own address, with the App's badge, and finishes (95% or more) or is removed like any other. For YouTube Couch's own position goes in the address; for Netflix the resume position is controlled by Netflix (for the active profile), so Netflix has Resume only, no From start. App entries keep their picture as a small file Couch saved itself, never the App's address. Menu or a long press on a tile on the Screen, or holding the card on the phone, offers "Remove from Continue watching".
+Home's row (and the Remote's card for the newest) of unfinished titles, newest first: a mix of Library videos and App titles (Netflix, YouTube, and Added Web Apps on a distinct watch address) that played for about 30 seconds. Home shows the newest unfinished title from each App and the newest Library video, as many as fit beside the App tiles; an older title shows when the newer one is finished or removed. A Library entry resumes from Couch's saved position; an App entry reopens the App at the title's own address, with the App's badge, and finishes (95% or more) or is removed like any other. For YouTube Couch's own position goes in the address; for Netflix the resume position is controlled by Netflix (for the active profile), so Netflix has Resume only, no From start. App entries keep their picture as a small file Couch saved itself, never the App's address. Menu or a long press on a tile on the Screen, or holding the card on the phone, offers "Remove from Continue watching".
 _Avoid_: recents, history, up next
 
 **Now Playing**:
@@ -88,7 +96,7 @@ A black cover over the whole Screen, with a small dim Couch mark, while playback
 _Avoid_: screen off, blank, sleep
 
 **Quick settings**:
-A drawer that slides in from the right of the Screen, over Home, the Library and any App without pausing it, for what you change mid-watch: Sound output, volume and mute, Text size (only while an App that has it is in front), Picture off (only while something plays) and All settings; opened from the phone's Quick settings button or by resting the mouse at the Screen's right edge, closed by Back, Right (except on the Volume and Text size rows, where Left and Right step the value), the button again, a click outside or 10 s without input.
+A drawer that slides in from the right of the Screen, over Home, the Library and any App without pausing it, for what you change mid-watch: Sound output, volume and mute, Text size (only while an App that has it is in front), **Re-scan** (only while an Added Web App is in front), Picture off (only while something plays) and All settings; opened from the phone's Quick settings button or by resting the mouse at the Screen's right edge, closed by Back, Right (except on the Volume and Text size rows, where Left and Right step the value), the button again, a click outside or 10 s without input.
 _Avoid_: side menu, control centre
 
 **Text size**:
