@@ -92,6 +92,11 @@ describe("Chromium defaults", () => {
     expect(desc.isOwnOrigin("https://evil.example.com")).toBe(false);
   });
 
+  test("strict blocking always on for Added Web Apps (ADR 0003): no popups, no downloads, no off-origin redirects", () => {
+    expect(desc.strictBlocking).toBe(true);
+    expect(desc.refuseDownloads).toBe(true);
+  });
+
   test("default keys, history back, text size 1280, hidden scrollbars, no add-ons/preloads", () => {
     expect(desc.keyCodes).toEqual({
       up: "Up",

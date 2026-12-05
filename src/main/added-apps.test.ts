@@ -270,3 +270,16 @@ function storeRead(h: Harness, id: string): boolean {
   const doc = h.store.read("added-apps", [] as Array<{ id: string }>);
   return Array.isArray(doc) ? doc.some((a) => a.id === id) : false;
 }
+
+describe("strict blocking: Popup blocked toast (ADR 0003)", () => {
+  test("a suppressed window.open popup shows a brief 'Popup blocked' toast; nothing opens", async () => {
+    const { phone, dynamicApps } = await start(true);
+    await addApp(phone, "streaming.example.com");
+    const created = dynamicApps.created[0]!;
+    const app = dynamicApps.apps.get(created.id)!;
+    // emit like the Electron host would
+    (app as any).emit({ type: "popupBlocked" });
+    await h.settle();
+    expect(h.screen.last.state.toast).toBe("Popup blocked");
+  });
+});

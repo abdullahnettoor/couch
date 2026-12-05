@@ -141,6 +141,9 @@ export function addedWebAppDescription(
     identity: chromeIdentity(options.chromeVersion ?? DEFAULT_CHROME_VERSION),
     keyCodes: { ...KEY_CODES },
     backByHistory: true,
+    // Strict blocking, always on for Added Web Apps (ADR 0003): no popups, no downloads, no off-origin top-frame redirects.
+    refuseDownloads: true,
+    strictBlocking: true,
     isOwnOrigin: (candidate: string) => candidate === origin,
     route: urlRoute((url) => url.origin === origin && url.pathname === homePath),
     preloads: [],

@@ -60,6 +60,8 @@ export type AppEvent =
   | { type: "searchOpened" }
   /** A Continue open was cancelled for leaving the App's own sites; the App is back at its home. */
   | { type: "blocked" }
+  /** A `window.open` popup (or target=_blank link) was suppressed: nothing opens; core says "Popup blocked". */
+  | { type: "popupBlocked" }
   /** What the page is playing, or undefined when nothing is; sent whenever it changes. */
   | { type: "playback"; playback: PlaybackReport | undefined }
   /** The view found (ok) or still can't find the output it was asked for; sent whenever it looks again. */

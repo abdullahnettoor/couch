@@ -153,12 +153,23 @@ export class WebHostCore {
   }
 
   /**
-   * The engine asks before the page's top frame goes to `url` (a link, a script or a redirect). While a Continue open is
-   * pending only the App's own https sites pass (never data:, javascript: or another host); anything else is cancelled,
-   * and the App is back at its home with a `blocked` event for core to say so. Otherwise everything passes.
+   * The engine asks before the page's top frame goes to `url` (a link, a script or a redirect).
+   * - The App's own https pages always pass.
+   * - While a Continue open is pending, anything off the App's own sites is cancelled, the App is back at its home
+   *   with a `blocked` event for core to say so, and the page reloads home.
+   * - Strict blocking (Added Web Apps; always on; ADR 0003): a top-frame move off the App's own https sites
+   *   (an off-origin ad redirect, data:, javascript:, another host, plain http) is cancelled. Nothing is loaded
+   *   in its place; no popup/window spoofing happens.
+   * - Otherwise everything passes.
    */
   allowNavigation(url: string): boolean {
-    if (!this.#pendingOpen || this.#isOwnPage(url)) return true;
+    const own = this.#isOwnPage(url);
+    if (!this.#pendingOpen) {
+      // Strict added apps: an off-origin top-frame move (an ad redirect) is cancelled, nothing else changes.
+      if (!this.#desc.strictBlocking || own) return true;
+      return false;
+    }
+    if (own) return true;
     this.#setPending(false);
     this.#startUrl = undefined;
     // After the engine has cancelled this navigation: loading in its middle could be cancelled with it.

@@ -47,6 +47,11 @@ export interface HostRig {
   pageMouseDown(): void;
   /** The page calls `couchHost.send(message)` (the engine's own bridge script, run for real), from a frame (default: the App's main frame). */
   couchSend(message: unknown, frame?: { main: boolean; origin: string }): void;
+  /**
+   * The page tries to open a popup window to `url` (`window.open`, a `target="_blank"` link); true when a new window
+   * would open. Absent when the engine can't tell (its popup handling isn't part of this contract).
+   */
+  openPopup?(url: string): boolean;
 }
 
 export const contractDescription = netflixDescription("130.0.0.0");
@@ -651,6 +656,54 @@ export function describeWebHostContract(
         await rig.show();
         rig.loaded();
         rig.host.openAt("https://www.example.com/x");
+        expect(rig.navigateTop("https://accounts.example/sso", "navigate")).toBe(true);
+      });
+    });
+
+    describe("strict blocking (always on for Added Web Apps; ADR 0003)", () => {
+      test("every window.open popup is denied (action 'deny'), never spoofed, and reported once", async () => {
+        const rig = makeRig();
+        await rig.show();
+        if (!rig.openPopup) return; // this engine's popup handling isn't part of the contract
+        rig.events.length = 0;
+        expect(rig.openPopup("https://ads.example/popup")).toBe(false);
+        expect(rig.openPopup("about:blank")).toBe(false);
+        expect(rig.openPopup("https://www.netflix.com/watch/80018499")).toBe(false); // even the App's own page
+        expect(rig.events.filter((e) => e.type === "popupBlocked")).toHaveLength(3);
+      });
+
+      test("a top-frame move off the App's own sites is cancelled (a navigation or a redirect)", async () => {
+        const rig = makeRig({ ...contractDescription, strictBlocking: true });
+        await rig.show();
+        rig.loaded();
+        const before = rig.loads().length;
+        for (const kind of ["navigate", "redirect"] as const) {
+          for (const url of [
+            "https://phish.example/x",
+            "https://www.netflix.com.evil.example/x",
+            "http://www.netflix.com/watch/1",
+            "data:text/html,<script>alert(1)</script>",
+            "javascript:alert(1)",
+          ]) {
+            expect(rig.navigateTop(url, kind), `${kind} ${url}`).toBe(false);
+          }
+        }
+        expect(rig.loads()).toHaveLength(before); // nothing off-origin was loaded
+      });
+
+      test("the App's own https pages still pass in strict mode", async () => {
+        const rig = makeRig({ ...contractDescription, strictBlocking: true });
+        await rig.show();
+        rig.loaded();
+        expect(rig.navigateTop("https://www.netflix.com/browse", "navigate")).toBe(true);
+        expect(rig.navigateTop("https://www.netflix.com/watch/80018499", "redirect")).toBe(true);
+        expect(rig.navigateTop("https://www.netflix.com/login", "navigate")).toBe(true);
+      });
+
+      test("without strict blocking a top-frame move off-origin is not policed", async () => {
+        const rig = makeRig();
+        await rig.show();
+        rig.loaded();
         expect(rig.navigateTop("https://accounts.example/sso", "navigate")).toBe(true);
       });
     });
