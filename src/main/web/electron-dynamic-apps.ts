@@ -40,7 +40,9 @@ export class ElectronDynamicApps implements DynamicApps {
       this.#unloader?.track(`app:${record.id}`, () => host.unload()),
     );
     this.#hosts.set(record.id, host);
-    return new AddedWebApp(host, record.id, record.label, this.#clock);
+    return new AddedWebApp(host, record.id, record.label, this.#clock, {
+      searchUrlFor: record.site?.searchUrlFor,
+    });
   }
 
   async clearSignInAndData(_id: string, partition: string): Promise<void> {

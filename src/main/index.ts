@@ -25,6 +25,7 @@ import { systemClock } from "./ports/clock.ts";
 import { createElectronMac } from "./ports/electron-mac.ts";
 import { ElectronWebApp } from "./web/electron-web-app.ts";
 import { ElectronDynamicApps } from "./web/electron-dynamic-apps.ts";
+import { ElectronSiteProbe } from "./web/electron-site-probe.ts";
 import { resolveWebKitStore } from "./web/webkit-stores.ts";
 import { createAppSignIn } from "./web/app-sign-in.ts";
 import { couchOverlayOpen } from "./web/webkit-input.ts";
@@ -417,6 +418,7 @@ async function createScreen(): Promise<void> {
       unloader,
       chromeVersion: process.versions.chrome,
     }),
+    siteProbe: new ElectronSiteProbe(),
     mac,
     clock: systemClock,
     store,

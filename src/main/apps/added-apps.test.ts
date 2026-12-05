@@ -3,6 +3,7 @@ import { FakeClock, FakeYouTube } from "../ports/fakes.ts";
 import { AddedWebApp } from "./added-web-app.ts";
 import {
   ADDED_APP_KIND,
+  addedAppEntry,
   addedAppId,
   addedAppPartition,
   addedWebAppDescription,
@@ -13,6 +14,7 @@ import {
   type AddedWebAppRecord,
 } from "./added-apps.ts";
 import { MemoryStore } from "../ports/store.ts";
+import { siteConfigFromProbe } from "../ports/site-probe.ts";
 
 const record: AddedWebAppRecord = {
   id: "streaming-example-com",
@@ -140,5 +142,149 @@ describe("AddedWebApp as an App", () => {
     expect(events).toEqual(["loaded"]);
     app.setTextSize("larger");
     expect(app.host).toBe(port);
+  });
+});
+
+describe("probed site config (Ticket #89)", () => {
+  test("siteConfigFromProbe keeps only known good fields; a failed probe yields nothing", () => {
+    expect(siteConfigFromProbe({ failed: true, title: "x" })).toEqual({});
+    expect(siteConfigFromProbe(undefined)).toEqual({});
+    expect(
+      siteConfigFromProbe({
+        title: "NetMirror",
+        name: "NM",
+        icon: "https://x.example/i.png",
+        homeUrl: "https://net11.cc/",
+        gated: true,
+        failed: false,
+        searchUrlFor: "https://x.example/s?q=%s",
+        textSize: 1440.4,
+        hideScrollbars: false,
+        backByHistory: false,
+        focus: { selectors: [".card"], layout: { rows: { row: ".rail" } } },
+      }),
+    ).toEqual({
+      title: "NetMirror",
+      icon: "https://x.example/i.png",
+      searchUrlFor: "https://x.example/s?q=%s",
+      textSize: 1440,
+      hideScrollbars: false,
+      backByHistory: false,
+      focus: { selectors: [".card"], layout: { rows: { row: ".rail" } } },
+      gated: true,
+    });
+    // junk dropped
+    expect(
+      siteConfigFromProbe({
+        textSize: -1,
+        hideScrollbars: "yes",
+        searchUrlFor: "  ",
+        title: "",
+      } as never),
+    ).toEqual({});
+  });
+
+  test("persisted probed site config round-trips; corrupt site dropped", () => {
+    const store = new MemoryStore();
+    const withSite: AddedWebAppRecord = {
+      ...record,
+      site: {
+        searchUrlFor: "https://x.example/s?q=%s",
+        textSize: 1440,
+        focus: { layout: { rows: { row: ".rail" } } },
+      },
+    };
+    writeAddedWebApps(store, [withSite]);
+    expect(readAddedWebApps(store)[0]!.site?.textSize).toBe(1440);
+    expect(readAddedWebApps(store)[0]!.site?.focus?.layout?.rows?.row).toBe(".rail");
+
+    store.write("added-apps", [
+      { id: "x", url: "https://x.example/", site: "junk" },
+      { ...record, site: { textSize: -5 } },
+    ]);
+    const read = readAddedWebApps(store);
+    expect(read.find((r) => r.id === "x")!.site).toBeUndefined();
+    expect(read.find((r) => r.id === record.id)!.site).toBeUndefined();
+  });
+
+  test("addedWebAppDescription merges probed config; defaults textSize=1280, hideScrollbars, backByHistory", () => {
+    const plain = addedWebAppDescription(record);
+    expect(plain.textSize).toEqual({ targetWidth: 1280 });
+    expect(plain.hideScrollbars).toBe(true);
+    expect(plain.backByHistory).toBe(true);
+    expect(plain.focus).toEqual({ layout: {} });
+    expect(plain.search).toBeUndefined();
+
+    const probed = addedWebAppDescription({
+      ...record,
+      site: {
+        searchUrlFor: "https://streaming.example.com/search?q=%s",
+        textSize: 1440,
+        hideScrollbars: false,
+        backByHistory: false,
+        focus: { selectors: [".card"], layout: { rows: { row: ".rail" } } },
+      },
+    });
+    expect(probed.textSize).toEqual({ targetWidth: 1440 });
+    expect(probed.hideScrollbars).toBe(false);
+    expect(probed.backByHistory).toBe(false);
+    expect(probed.focus?.selectors).toEqual([".card"]);
+    expect(probed.focus?.layout?.rows?.row).toBe(".rail");
+    expect(probed.search).toBeTruthy();
+    expect(probed.search!.urlFor("hello world")).toBe(
+      "https://streaming.example.com/search?q=hello%20world",
+    );
+    expect(probed.search!.isSearchUrl("https://streaming.example.com/search?q=hello%20world")).toBe(
+      true,
+    );
+    expect(probed.search!.isSearchUrl("https://streaming.example.com/watch/1")).toBe(false);
+    expect(probed.search!.placeholder).toContain(record.label);
+  });
+
+  test("Couch's generic focus ring + <video> layer; no per-site playback adapter or extra preloads", () => {
+    const desc = addedWebAppDescription(record);
+    expect(desc.focus).toBeTruthy(); // generic D-pad ring (#88)
+    expect(desc.preloads).toEqual([]);
+    expect((desc as { playback?: unknown }).playback).toBeUndefined(); // generic <video> layer
+  });
+
+  test("addedAppEntry: probed icon, else hostname + coloured badge fallback", () => {
+    const base = addedAppEntry(record);
+    expect(base.icon).toContain("<svg"); // coloured badge, not blank
+    expect(base.icon.toLowerCase()).toContain("s"); // hostname first letter
+    expect(base.kind).toBe(ADDED_APP_KIND);
+
+    const hostnameBadge = addedAppEntry({ ...record, label: "Whatever" }).icon;
+    expect(hostnameBadge).toBe(base.icon); // badge keyed by hostname, not label
+
+    const probedIcon = addedAppEntry({
+      ...record,
+      site: { icon: "https://x.example/icon.png" },
+    }).icon;
+    expect(probedIcon).toContain("https://x.example/icon.png");
+    expect(probedIcon).toContain("<image");
+
+    // a stable colour per hostname
+    expect(addedAppEntry(record).icon).toBe(base.icon);
+  });
+});
+
+describe("AddedWebApp typing from probed searchUrlFor (Ticket #89)", () => {
+  test("no typing without probed search; typing passthrough when searchUrlFor known", () => {
+    const port = new FakeYouTube();
+    const noSearch = new AddedWebApp(port, record.id, record.label, new FakeClock());
+    expect(noSearch.typing).toBeUndefined();
+
+    const app = new AddedWebApp(port, record.id, record.label, new FakeClock(), {
+      searchUrlFor: "https://streaming.example.com/search?q=%s",
+    });
+    expect(app.typing).toBeTruthy();
+    expect(app.typing!.label).toBe(`Search ${record.label}`);
+    app.typing!.submitSearch("hello");
+    app.typing!.showSearchBar("hello");
+    app.typing!.captureText(true);
+    expect(port.calls.some((c) => c.call === "submitSearch")).toBe(true);
+    expect(port.calls.some((c) => c.call === "showSearchBar")).toBe(true);
+    expect(port.calls.some((c) => c.call === "captureText")).toBe(true);
   });
 });
