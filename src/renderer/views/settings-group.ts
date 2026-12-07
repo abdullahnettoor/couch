@@ -9,6 +9,7 @@ export function render(payload: ScreenPayload): void {
   const view = payload.state.view;
   const l = payload.listener;
   const menu = view === "settingsApps" ? payload.appMenu : undefined;
+  const addApp = payload.grid.find((item) => item.id === "add-app");
   const textSize = payload.grid.find((i) => i.id === "text-size");
   const rows =
     view === "settingsApps"
@@ -24,6 +25,15 @@ export function render(payload: ScreenPayload): void {
               ...(a.beta ? { value: "Beta" } : {}),
             }),
           ),
+          ...(addApp && !menu
+            ? [
+                glassRow({
+                  id: addApp.id,
+                  label: addApp.label,
+                  focused: addApp.id === payload.focusedId,
+                }),
+              ]
+            : []),
           ...(textSize && !menu
             ? [
                 glassRow({
