@@ -28,29 +28,27 @@ class FakePlayer {
   }
   button() {
     if (this.captions === undefined) return null;
-    const self = this;
     return {
-      getAttribute: (n: string) => (n === "aria-pressed" ? String(self.captions) : null),
+      getAttribute: (n: string) => (n === "aria-pressed" ? String(this.captions) : null),
       dispatchEvent: (e: { type: string }) => {
-        self.clicked.push(e.type);
-        if (e.type === "click") self.captions = !self.captions;
+        this.clicked.push(e.type);
+        if (e.type === "click") this.captions = !this.captions;
         return true;
       },
     };
   }
   run(source: string): any {
-    const self = this;
     const sandbox: any = {
       innerWidth: 1920,
       innerHeight: 1080,
       location: { hash: this.hash },
       document: {
-        querySelectorAll: (sel: string) => (sel === "video" ? [self.video] : []),
+        querySelectorAll: (sel: string) => (sel === "video" ? [this.video] : []),
         querySelector: (sel: string) =>
           sel === "video"
-            ? self.video
+            ? this.video
             : sel === "ytlr-captions-button yt-button-container"
-              ? self.button()
+              ? this.button()
               : null,
       },
       navigator: {},

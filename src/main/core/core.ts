@@ -24,6 +24,24 @@ import type { Clock } from "../ports/clock.ts";
 import type { Mac } from "../ports/mac.ts";
 import { pickTargetDisplay } from "../display.ts";
 import { APP_ENTRIES, OPEN_APP, type AppEntry } from "../apps/index.ts";
+import { NULL_DYNAMIC_APPS, type DynamicApps } from "../ports/dynamic-apps.ts";
+import {
+  NULL_SITE_PROBE,
+  siteConfigFromProbe,
+  type SiteProbe,
+  type SiteProbeResult,
+} from "../ports/site-probe.ts";
+import {
+  ADDED_APP_KIND,
+  addedAppEntry,
+  addedAppId,
+  hostLabel,
+  addedAppPartition,
+  normalizeAddedWebAppUrl,
+  readAddedWebApps,
+  writeAddedWebApps,
+  type AddedWebAppRecord,
+} from "../apps/added-apps.ts";
 import {
   type App,
   type AppEvent,
@@ -97,7 +115,13 @@ const phoneKey = (url: string | undefined): string | undefined =>
     ?.replace(/\.jpg$/, "");
 
 /** Views where a phone's Search button opens the Library search. */
-const TYPING_VIEW = { search: "app", tmdbKey: "details", librarySearch: "librarySearch" };
+const TYPING_VIEW = {
+  search: "app",
+  tmdbKey: "details",
+  librarySearch: "librarySearch",
+  appUrl: "settingsApps",
+  appName: "settingsApps",
+};
 type Purpose = keyof typeof TYPING_VIEW;
 const SCREEN_ONLY = [
   "focusAt",
@@ -160,6 +184,10 @@ export interface Ports {
   listener?: { publicPort: number; token: string };
   /** How the listener is told apart from "not there" right now (the real system when absent). */
   listenerProbe?: ListenerProbe;
+  /** Constructs and tears down Added Web Apps (Chromium in production, a fake in tests). */
+  dynamicApps?: DynamicApps;
+  /** Deterministic single-load site probe for Added Web Apps (Ticket #89; Ticket #87 wires the port). */
+  siteProbe?: SiteProbe;
   /** Moves the Remote server out of the listener's way and back when the login item is toggled while Couch runs. */
   frontdoor?: {
     beforeEnable(): Promise<void>;
@@ -171,6 +199,8 @@ export interface Ports {
 export type Source = RemoteId | "screen";
 
 const TOAST_MS = 3000;
+/** The toast shown when strict blocking suppresses a `window.open` popup (ADR 0003). */
+export const POPUP_BLOCKED_TOAST = "Popup blocked";
 const IDLE_DISPLAY_MS = 30 * 60_000;
 const OVERLAY_MS = 3000;
 const SAVE_EVERY_MS = 5000;
@@ -221,6 +251,8 @@ export class Core {
   /** What Back does for the open question, when it isn't "dismiss" (the welcome's Back is an answer). */
   #confirmBack: (() => void) | undefined;
   #appsOff: Array<() => void> = [];
+  /** Per-app event unsubscribe, so removal stops listening. */
+  #appOff = new Map<string, () => void>();
   #folders: LibraryFolders;
   /** Where the playing video was started from; leaving playback returns there. */
   #playedFrom: View = "folder";
@@ -261,6 +293,10 @@ export class Core {
   #dataVersion = 0;
   /** What the phone currently typing is typing into. */
   #typingFor: Purpose | undefined;
+  /** Ids of constructed Added Web Apps. */
+  #addedApps = new Set<string>();
+  /** Which Added Web App is being renamed while a `appName` typing session runs. */
+  #appNameTarget: string | undefined;
   /** Who sent the command being handled. */
   #source: Source = "screen";
   #capturing: AppTyping | undefined;
@@ -331,6 +367,7 @@ export class Core {
         startTyping: (by, purpose) => {
           this.#state.typingBy = by;
           this.#typingFor = purpose;
+          if (purpose === "appUrl") this.#state.query = "";
         },
         stopTyping: () => {
           this.#state.typingBy = undefined;
@@ -402,6 +439,14 @@ export class Core {
       },
       stepVolume: (delta) => this.#setVolume(this.#state.volume + delta),
       toggleMute: () => this.#toggleMute(),
+      canRescan: () => {
+        const id = this.#front()?.id;
+        return !!id && this.#addedApps.has(id);
+      },
+      rescan: () => {
+        const id = this.#front()?.id;
+        if (id) void this.rescanAddedWebApp(id).catch((e) => console.error("rescan error", e));
+      },
       pictureIsOff: () => this.#state.pictureOff,
       setPictureOff: (on) => this.#setPictureOff(on),
       openSettings: () => this.#leavePlaybackFor("settings"),
@@ -503,6 +548,11 @@ export class Core {
       clearFailure: (id) => this.#app.failed.delete(id),
       catalog: () => this.#catalog(),
       addons: () => this.#addonsPage.rows(),
+      canAddApps: () => this.canAddApps(),
+      renameApp: (id) => this.#startRenameApp(id),
+      rescanApp: (id) => void this.rescanAddedWebApp(id),
+      clearAppData: (id) => void this.clearAddedWebAppData(id),
+      removeApp: (id) => void this.removeAddedWebApp(id),
     });
     this.#home = new HomeScreenPage(contextFor("home"), {
       catalog: () => this.#catalog(),
@@ -657,6 +707,30 @@ export class Core {
       this.#appsOff.push(app.onEvent((event) => this.#onApp(app, event)));
       app.setTextSize?.(this.#textSize.of(app.id));
     }
+    // Added Web Apps are restored from persisted config; their own Chromium partitions are kept.
+    for (const record of readAddedWebApps(ports.store)) this.#registerAddedApp(record);
+  }
+
+  /** Constructs (or restores) an Added Web App and registers it like any built-in. */
+  #registerAddedApp(record: AddedWebAppRecord): App | undefined {
+    const app = this.#dynamicApps.createAddedApp(record);
+    this.#apps.set(app.id, app);
+    this.#addedApps.add(record.id);
+    const off = app.onEvent((event) => this.#onApp(app, event));
+    this.#appsOff.push(off);
+    this.#appOff.set(app.id, off);
+    app.setTextSize?.(this.#textSize.of(app.id));
+    return app;
+  }
+
+  /** The site-probe port, or an inert one. */
+  get #siteProbe(): SiteProbe {
+    return this.#ports.siteProbe ?? NULL_SITE_PROBE;
+  }
+
+  /** The dynamic-app port, or an inert one. */
+  get #dynamicApps(): DynamicApps {
+    return this.#ports.dynamicApps ?? NULL_DYNAMIC_APPS;
   }
 
   /** Tells every App that has Text size its current size, whether or not it can apply it now. */
@@ -1099,7 +1173,7 @@ export class Core {
             apps: this.#homeApps
               .rows()
               .filter((r) => r.shown)
-              .map(({ id, label, icon }) => ({ id, label, icon })),
+              .map(({ id, label, icon, kind }) => ({ id, label, icon, ...(kind ? { kind } : {}) })),
           }
         : {}),
       ...(card
@@ -1522,6 +1596,7 @@ export class Core {
     if (this.#typingFor === "tmdbKey") this.#detailsPage.cancel();
     this.#state.typingBy = undefined;
     this.#typingFor = undefined;
+    this.#appNameTarget = undefined;
   }
 
   /** ⌘F on the Screen: type a search wherever one can be typed. */
@@ -1594,7 +1669,11 @@ export class Core {
   #type(command: Command, from: Source): void {
     const owner = this.#state.typingBy;
     if (command.command === "typeOpen") {
-      const purpose = this.#purposeFor(this.#state.view);
+      const purpose =
+        this.#purposeFor(this.#state.view) ??
+        (this.#typingFor === "appUrl" || this.#typingFor === "appName"
+          ? this.#typingFor
+          : undefined);
       if (!purpose) return this.#toast(this.#typingHint());
       // The latest of a phone and the Screen to open takes over; one phone can't take from another.
       if (owner !== undefined && owner !== from && from !== "screen" && owner !== "screen") return;
@@ -1614,6 +1693,7 @@ export class Core {
     const owner = this.#state.typingBy;
     if (purpose === "tmdbKey") return this.#detailsPage.typeKey(command, from);
     if (purpose === "librarySearch") return this.#search.type(command, from);
+    if (purpose === "appUrl" || purpose === "appName") return this.#typeAddedApp(purpose, command);
     switch (command.command) {
       case "typeOpen":
         if (owner !== undefined && owner !== from) return;
@@ -1633,6 +1713,33 @@ export class Core {
       case "typeCancel":
         if (owner !== from) return;
         this.#state.typingBy = undefined;
+        break;
+    }
+  }
+
+  /** Typing a URL to Add app, or a new name for an Added Web App. */
+  #typeAddedApp(purpose: "appUrl" | "appName", command: Command): void {
+    switch (command.command) {
+      case "typeOpen":
+        break;
+      case "typeText":
+        this.#state.query = command.args?.text ?? "";
+        break;
+      case "typeSubmit": {
+        const text = (this.#state.query ?? "").trim();
+        const target = this.#appNameTarget;
+        this.#endTyping();
+        if (purpose === "appUrl") {
+          if (text) void this.addAddedWebApp(text);
+        } else if (target) {
+          this.renameAddedWebApp(target, text);
+        }
+        this.#state.query = "";
+        this.#emit();
+        break;
+      }
+      case "typeCancel":
+        this.#endTyping();
         break;
     }
   }
@@ -1907,16 +2014,196 @@ export class Core {
   /** The one App catalog: Home tiles, icons and Settings actions all come from it, injected Apps included. */
   #catalog(): AppEntry[] {
     const listed = this.#ports.entries ?? APP_ENTRIES;
+    const added = readAddedWebApps(this.#ports.store);
     const extra = [...this.#apps.values()]
       .filter((a) => !listed.some((l) => l.id === a.id))
-      .map((a) => ({
-        id: a.id,
-        label: a.label,
-        icon: "",
-        action: `${OPEN_APP}${a.id}`,
-        web: true,
-      }));
+      .map((a) => {
+        const rec = this.#addedApps.has(a.id) ? added.find((r) => r.id === a.id) : undefined;
+        if (rec) return addedAppEntry({ ...rec, label: a.label });
+        return {
+          id: a.id,
+          label: a.label,
+          icon: "",
+          action: `${OPEN_APP}${a.id}`,
+          web: true,
+          ...((a.kind ?? (this.#addedApps.has(a.id) ? ADDED_APP_KIND : undefined))
+            ? { kind: (a.kind ?? ADDED_APP_KIND) as AppEntry["kind"] }
+            : {}),
+        };
+      });
     return [...listed, ...extra];
+  }
+
+  /** Rename an Added Web App inline (screenTyping `appName`, seeded with its current name). */
+  #startRenameApp(id: string): void {
+    const app = this.#apps.get(id);
+    if (!app || !this.#addedApps.has(id)) return;
+    this.#state.typingBy = "screen";
+    this.#typingFor = "appName";
+    this.#appNameTarget = id;
+    this.#state.query = app.label;
+    this.#emit();
+  }
+
+  /** Whether the Added Web Apps feature is available (it rides the Beta updates channel). */
+  canAddApps(): boolean {
+    return this.#ports.updates.beta();
+  }
+
+  /**
+   * Settings → Apps → Add app: run the deterministic single-load local `SiteProbe` (Ticket #89;
+   * ~8–10 s, no LLM/API key), save the persisted site config as an Added Web App, construct it,
+   * register it like any built-in, and remember it across restarts. Gated or redirecting sites are
+   * still saved; a gated site gets a Screen prompt to verify or sign in. A probe that can't load
+   * the site at all still saves with Chromium defaults. Returns undefined when the URL can't be saved.
+   */
+  async addAddedWebApp(rawUrl: string, label?: string): Promise<AddedWebAppRecord | undefined> {
+    if (!this.canAddApps()) return undefined;
+    const url = normalizeAddedWebAppUrl(rawUrl);
+    if (!url) return undefined;
+    const store = this.#ports.store;
+    const apps = readAddedWebApps(store);
+    const id = addedAppId(url, [...this.#apps.keys(), ...apps.map((a) => a.id)]);
+
+    // Single-load deterministic local probe; it never rejects and never blocks saving.
+    const probe = await this.#siteProbe.probe(url).catch((): SiteProbeResult => ({}));
+
+    // Settled home address after loading replaces what was typed (e.g. a redirect to a verify/mirror host).
+    const homeUrl = (probe.homeUrl && normalizeAddedWebAppUrl(probe.homeUrl)) || url;
+    const name = probeString(probe.name);
+    const title = probeString(probe.title);
+    const probedName = probe.gated ? undefined : (name ?? title);
+    const explicit = label?.trim() || undefined;
+    const record: AddedWebAppRecord = {
+      id,
+      kind: ADDED_APP_KIND,
+      label: explicit ?? probedName ?? hostLabel(homeUrl),
+      url: homeUrl,
+      site: siteConfigFromProbe(probe),
+      // name provenance: Re-scan may replace only fallback/gate titles, never a user-chosen or probed one
+      labelSource: explicit ? "user" : probedName ? "probed" : probe.gated ? "gate" : "fallback",
+    };
+    apps.push(record);
+    writeAddedWebApps(store, apps);
+    this.#registerAddedApp(record);
+    // Offer it on Home (and to the Remote), like any newly added App.
+    this.#homeApps.setShown(id, true);
+
+    if (probe.gated) {
+      // Still saved; ask on the Screen to verify or sign in, then Re-scan later refreshes it.
+      this.#ask(
+        `${record.label} needs verification`,
+        ["Open app", "Not now"],
+        [() => this.#app.open(record.id), () => {}],
+        { body: "This site needs you to verify or sign in on the Screen.", phone: true },
+      );
+    }
+    this.#emit();
+    return record;
+  }
+
+  /**
+   * Re-scan (Ticket #90; GLOSSARY Re-scan; ADR 0001): probe an Added Web App's live open page **in
+   * place — no reload, no restart, no recreate** — and refresh its persisted site config: focus
+   * hints, search, settled home origin. Title/icon are overwritten only while the App still has a
+   * fallback/gate title and hasn't been manually renamed; a household-chosen name is kept.
+   */
+  async rescanAddedWebApp(id: string): Promise<boolean> {
+    const app = this.#apps.get(id);
+    if (!app || !this.#addedApps.has(id)) return false;
+    const store = this.#ports.store;
+    const apps = readAddedWebApps(store);
+    const record = apps.find((a) => a.id === id);
+    if (!record) return false;
+
+    // Scan the live open page in place; fall back to the settled home address. Nothing is reloaded.
+    const live = app.currentUrl?.();
+    const scanUrl = (live && normalizeAddedWebAppUrl(live)) || record.url;
+    const probe = await this.#siteProbe.probe(scanUrl).catch((): SiteProbeResult => ({}));
+
+    // Settled home origin after scanning replaces what was there.
+    const homeUrl = (probe.homeUrl && normalizeAddedWebAppUrl(probe.homeUrl)) || record.url;
+    const prev = record.site ?? {};
+    const site = siteConfigFromProbe(probe); // refreshed focus hints, search, etc.
+
+    // Title/icon overwrite policy: only a still-fallback/gate, never-manually-renamed App.
+    const canReplaceName = canReplaceAddedName(record);
+    if (!canReplaceName) {
+      if (prev.title !== undefined) site.title = prev.title;
+      else delete site.title;
+      if (prev.icon !== undefined) site.icon = prev.icon;
+      else delete site.icon;
+    }
+
+    record.url = homeUrl;
+    record.site = site;
+    if (canReplaceName) {
+      const newTitle = probeString(probe.name) ?? probeString(probe.title);
+      if (newTitle) {
+        record.label = newTitle;
+        record.labelSource = "probed";
+      }
+    }
+
+    writeAddedWebApps(store, apps);
+    (app as { label: string }).label = record.label;
+    this.#dynamicApps.applyAddedApp?.(record); // in place; never restarts or reloads
+    this.#emit();
+    return true;
+  }
+
+  /** Rename an Added Web App (household-chosen name); kept across restarts. */
+  renameAddedWebApp(id: string, label: string): boolean {
+    const name = label.trim();
+    const app = this.#apps.get(id);
+    if (!name || !app || !this.#addedApps.has(id)) return false;
+    const store = this.#ports.store;
+    const apps = readAddedWebApps(store);
+    const record = apps.find((a) => a.id === id);
+    if (!record) return false;
+    record.label = name;
+    record.renamed = true; // household-chosen name; Re-scan keeps it
+    record.labelSource = "user";
+    writeAddedWebApps(store, apps);
+    (app as { label: string }).label = name;
+    this.#emit();
+    return true;
+  }
+
+  /** Clear sign-in & data: wipe only this Added Web App's partition; it stays added and is reloaded. */
+  async clearAddedWebAppData(id: string): Promise<void> {
+    const app = this.#apps.get(id);
+    if (!app || !this.#addedApps.has(id)) return;
+    const partition = addedAppPartition(id, spaceFor(app, this.#ports.store));
+    app.hide();
+    await this.#dynamicApps.clearSignInAndData(id, partition);
+    app.restart();
+    this.#emit();
+  }
+
+  /** Remove app: delete the Added Web App's config and its Chromium partition; it leaves Home. */
+  async removeAddedWebApp(id: string): Promise<void> {
+    const app = this.#apps.get(id);
+    if (!app || !this.#addedApps.has(id)) return;
+    const store = this.#ports.store;
+    // leave it if it's open
+    if (this.#state.app === id) this.#leavePlaybackFor("home");
+    this.#homeApps.forget(id);
+    // drop per-app keys
+    this.#textSize.clearApp(id);
+    const partition = addedAppPartition(id, spaceFor(app, this.#ports.store));
+    app.hide();
+    this.#appOff.get(id)?.();
+    this.#appOff.delete(id);
+    this.#apps.delete(id);
+    this.#addedApps.delete(id);
+    writeAddedWebApps(
+      store,
+      readAddedWebApps(store).filter((a) => a.id !== id),
+    );
+    this.#homeApps.closeMenu();
+    await this.#dynamicApps.removeApp(id, partition, app);
+    this.#emit();
   }
 
   /** The channel went to Stable while a beta App was open: the Screen goes Home. */
@@ -2017,6 +2304,10 @@ export class Core {
           this.#setView("home");
           this.#toast("Couldn't open that title");
         }
+        break;
+      case "popupBlocked":
+        // Strict blocking (ADR 0003): a window.open popup was suppressed; nothing opens, nothing is spoofed.
+        this.#toast(POPUP_BLOCKED_TOAST);
         break;
       case "searchOpened":
         if (
@@ -2156,4 +2447,24 @@ export class Core {
     this.#syncCapture();
     for (const l of [...this.#listeners]) l();
   }
+}
+
+/** The Personal Space id for an Added Web App, if any (partition `persist:<spaceId>:app-<id>`). */
+function spaceFor(app: App, store: Store): string | undefined {
+  return readAddedWebApps(store).find((a) => a.id === app.id)?.spaceId;
+}
+
+/**
+ * Re-scan name policy (Ticket #90): a not-manually-renamed App whose title is still a
+ * fallback/gate (host-derived or gated) title may have it replaced; any user-chosen name is kept.
+ */
+function canReplaceAddedName(record: AddedWebAppRecord): boolean {
+  if (record.renamed === true) return false;
+  if (record.labelSource) return record.labelSource === "fallback" || record.labelSource === "gate";
+  const label = record.label.trim(); // legacy record without provenance
+  return !label || label === hostLabel(record.url);
+}
+
+function probeString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }

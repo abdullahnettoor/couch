@@ -60,6 +60,13 @@ const fake = vi.hoisted(() => {
       );
     }
     setUserAgent() {}
+    /** Chromium's window.open policy hook. */
+    windowOpenHandler: ((details: { url: string }) => { action: string } | null) | null = null;
+    setWindowOpenHandler(
+      handler: ((details: { url: string }) => { action: string } | null) | null,
+    ) {
+      this.windowOpenHandler = handler;
+    }
     setAudioMuted() {}
     css: string[] = [];
     async insertCSS(css: string) {
@@ -841,5 +848,50 @@ describe("Text size", () => {
     const before = wc.zoomCalls.length;
     resize(1920);
     expect(wc.zoomCalls.length).toBe(before);
+  });
+});
+
+describe("strict blocking (always on; ADR 0003)", () => {
+  test("window.open popups are denied (action 'deny'), never spoofed, and a 'popupBlocked' event is emitted", () => {
+    const web = new ElectronWebApp(netflix, win);
+    const wc = fake.views.at(-1)!;
+    const events: unknown[] = [];
+    web.onEvent((e) => events.push(e));
+    expect(wc.windowOpenHandler).toBeTypeOf("function");
+    const handler = wc.windowOpenHandler!;
+    // Every popup, own-origin or not, any scheme, is denied; no fake window is handed back.
+    for (const url of [
+      "https://ads.example/popup",
+      "https://www.netflix.com/watch/80018499",
+      "about:blank",
+      "javascript:alert(1)",
+    ]) {
+      const result = handler({ url });
+      expect(result).toEqual({ action: "deny" });
+    }
+    expect(events.filter((e) => (e as { type: string }).type === "popupBlocked")).toHaveLength(4);
+    expect(events.some((e) => (e as { type: string }).type !== "popupBlocked")).toBe(false);
+    web.dispose();
+  });
+
+  test("an unloaded view's replacement re-arms popup denial", () => {
+    const web = new ElectronWebApp(netflix, win);
+    web.show();
+    const first = fake.views.at(-1)!;
+    web.hide();
+    web.unload();
+    const second = fake.views.at(-1)!;
+    expect(second).not.toBe(first);
+    expect(second.windowOpenHandler).toBeTypeOf("function");
+    expect(second.windowOpenHandler!({ url: "https://ads.example" })).toEqual({ action: "deny" });
+    web.dispose();
+  });
+
+  test("a download on an App that refuses them is cancelled", () => {
+    const web = new ElectronWebApp({ ...netflix, refuseDownloads: true }, win);
+    const cancel = vi.fn();
+    (fake.held["on:will-download"] as any)({}, { cancel });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    web.dispose();
   });
 });

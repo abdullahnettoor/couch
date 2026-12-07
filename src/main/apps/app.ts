@@ -60,6 +60,8 @@ export type AppEvent =
   | { type: "searchOpened" }
   /** A Continue open was cancelled for leaving the App's own sites; the App is back at its home. */
   | { type: "blocked" }
+  /** A `window.open` popup (or target=_blank link) was suppressed: nothing opens; core says "Popup blocked". */
+  | { type: "popupBlocked" }
   /** What the page is playing, or undefined when nothing is; sent whenever it changes. */
   | { type: "playback"; playback: PlaybackReport | undefined }
   /** The view found (ok) or still can't find the output it was asked for; sent whenever it looks again. */
@@ -154,7 +156,12 @@ export interface AppWelcome {
  * A web App: a full-screen web view core hands the Screen to. While it is the front App, core
  * sends it the D-pad, OK, Back, play/pause, seek and typing; everything App-specific lives behind this.
  */
+/** What kind of App this is: a built-in, or an Added Web App the household added. */
+export type AppKind = "built-in" | "added";
+
 export interface App extends SoundSink {
+  /** `"added"` for an Added Web App; absent or `"built-in"` for a built-in. */
+  readonly kind?: AppKind;
   /** Present when Settings → Apps → Playback offers a choice of engine for this App. */
   readonly playback?: AppPlayback;
   /** Present when the App asks a one-time question before it first loads. */
@@ -194,6 +201,8 @@ export interface App extends SoundSink {
   setSpeed?(speed: number): void;
   /** Opens the App at this address (a resume URL it built), when it is on the App's own origin; call before `show()` so the first load goes there. Absent when the App can't. */
   openAt?(url: string): void;
+  /** The page currently open in the App, when it can tell (used by in-place Re-scan); absent otherwise. */
+  currentUrl?(): string | undefined;
   /** The App can change its Text size (a web App whose page declares a target width). Absent or false: it can't. */
   readonly supportsTextSize?: boolean;
   /** Sets the Text size; does nothing for an App that doesn't support it. */

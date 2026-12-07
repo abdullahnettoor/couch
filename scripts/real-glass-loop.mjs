@@ -52,6 +52,6 @@ try {
 } finally {
   ws.close();
   app.kill();
-  execFileSync("pkill", ["-f", "couch-029/data"]).toString;
+  execFileSync("pkill", ["-f", "couch-029/data"]);
 }
 process.exit(0);

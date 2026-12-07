@@ -176,6 +176,11 @@ describe("Settings Pages Back", () => {
         clearFailure: () => {},
         catalog: () => [],
         addons: () => [],
+        canAddApps: () => false,
+        renameApp: () => {},
+        rescanApp: () => {},
+        clearAppData: () => {},
+        removeApp: () => {},
       }),
     };
   }

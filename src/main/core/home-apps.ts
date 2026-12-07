@@ -1,4 +1,6 @@
 import { RESTART_APP, type AppEntry } from "../apps/index.ts";
+import { ADDED_APP_KIND } from "../apps/added-apps.ts";
+import type { AppKind } from "../apps/app.ts";
 import type { GridItem, View } from "../../shared/protocol.ts";
 import type { Store } from "../ports/store.ts";
 
@@ -6,6 +8,11 @@ const KEY = "home.apps";
 export const HOME_APP = "home:";
 export const SIGN_IN_APP = "app:signin:";
 export const PLAYBACK_APP = "app:playback:";
+/** Added Web App per-app actions (Settings → Apps → <App>). */
+export const RENAME_APP = "app:rename:";
+export const CLEAR_DATA_APP = "app:clear-data:";
+export const REMOVE_APP = "app:remove:";
+export const RESCAN_APP = "app:rescan:";
 /** The menu's own focus, kept apart from the list behind it. */
 export const APPS_MENU_KEY = "settingsApps:menu";
 
@@ -16,6 +23,8 @@ export interface HomeAppRow {
   shown: boolean;
   /** A beta App (only listed on the Beta channel); the App list marks it. */
   beta?: true;
+  /** `"added"` for an Added Web App; absent or `"built-in"`. */
+  kind?: AppKind;
 }
 
 interface Stored {
@@ -31,7 +40,7 @@ interface Stored {
  */
 export function resolveHomeApps(
   store: Store,
-  catalog: Array<Pick<AppEntry, "id" | "label" | "icon" | "onByDefault" | "beta">>,
+  catalog: Array<Pick<AppEntry, "id" | "label" | "icon" | "onByDefault" | "beta" | "kind">>,
 ): HomeAppRow[] {
   const raw = store.read<Partial<Stored> | null>(KEY, {}) ?? {};
   const list = (v: unknown) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
@@ -52,6 +61,7 @@ export function resolveHomeApps(
       icon: k.icon,
       shown: added.has(id) ? k.onByDefault === true : !hidden.has(id),
       ...(k.beta ? { beta: true as const } : {}),
+      ...(k.kind ? { kind: k.kind } : {}),
     };
   });
 }
@@ -105,7 +115,9 @@ export class HomeApps {
    * through it, so a beta App is hidden from all of them on the Stable channel.
    */
   rows(): HomeAppRow[] {
-    return this.#all().filter((r) => !r.beta || this.#h.betaChannel());
+    return this.#all()
+      .filter((r) => !r.beta || this.#h.betaChannel())
+      .filter((r) => r.kind !== ADDED_APP_KIND || this.#h.betaChannel());
   }
 
   /** Every App, hidden beta ones too: their order and on/off are kept while the channel hides them. */
@@ -144,6 +156,12 @@ export class HomeApps {
     if (this.#menu === undefined) return;
     this.#menu = undefined;
     this.#h.changed();
+  }
+
+  /** Drop an App id from the household's order/hidden (App removed). */
+  forget(id: string): void {
+    const rows = this.#all().filter((r) => r.id !== id);
+    this.#save(rows);
   }
 
   /** Forgets the menu without a redraw (the view is changing anyway). */
@@ -199,7 +217,7 @@ export class HomeApps {
     }));
   }
 
-  /** The open menu: show or hide, the two moves, then Restart (web) and Add-ons. */
+  /** The open menu: show or hide, the two moves, then Restart (web), Add-ons, and Added Web App actions. */
   menuGrid(): GridItem[] {
     const id = this.#menu ?? "";
     const entry = this.#h.known().find((e) => e.id === id);
@@ -240,6 +258,14 @@ export class HomeApps {
           ]
         : []),
       ...(entry?.addons ? [{ id: "addons", label: "Add-ons", action: "settings:addons" }] : []),
+      ...(entry?.kind === ADDED_APP_KIND
+        ? [
+            { id: "rename", label: "Rename", action: `${RENAME_APP}${id}` },
+            { id: "rescan", label: "Re-scan", action: `${RESCAN_APP}${id}` },
+            { id: "clear-data", label: "Clear sign-in & data", action: `${CLEAR_DATA_APP}${id}` },
+            { id: "remove", label: "Remove app", action: `${REMOVE_APP}${id}` },
+          ]
+        : []),
     ];
     return items.map((item, r) => ({ ...item, r, c: 0, ...(r === 0 ? { initial: true } : {}) }));
   }
