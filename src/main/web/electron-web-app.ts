@@ -14,7 +14,12 @@ import type { YouTube, YouTubeEvent, YouTubeKey } from "../ports/youtube.ts";
 import { BlankGuard, backIsSafe } from "./blank-guard.ts";
 import { HiddenAudio } from "./hidden-audio.ts";
 import { decideKey, type KeyGate } from "./keyboard-policy.ts";
-import { FIELD_BLURRED, FIELD_FOCUSED, pageFocusFunction } from "./page-focus.ts";
+import {
+  FIELD_BLURRED,
+  FIELD_FOCUSED,
+  pageFocusFunction,
+  updatePageFocusScript,
+} from "./page-focus.ts";
 import { PAGE_HOOKS_FUNCTION } from "./page-hooks.ts";
 import { PAGE_MEDIA_FUNCTION } from "./page-media.ts";
 import { COUCH_HOST_CONSOLE, HOST_CONSOLE_PREFIX } from "./couch-host.ts";
@@ -83,7 +88,11 @@ export class ElectronWebApp implements YouTube {
   #ses: Session;
   #addonRequests: Array<() => void> = [];
   #ownHooks: Array<() => void> = [];
-  #onDownload = (_event: unknown, item: { cancel(): void }) => item.cancel();
+  #refusesDownloads = false;
+  #onDownload = (event: { preventDefault?(): void }, item: { cancel(): void }) => {
+    event?.preventDefault?.();
+    item?.cancel();
+  };
   #textSize: TextSize = "default";
   #onResize = () => {
     this.#fit();
@@ -105,7 +114,7 @@ export class ElectronWebApp implements YouTube {
         url: () => this.#view.webContents.getURL(),
         load: (url) =>
           void this.#view.webContents
-            .loadURL(url, { userAgent: desc.identity.userAgent })
+            .loadURL(url, { userAgent: this.#desc.identity.userAgent })
             .catch(() => {}),
         focus: () => this.#view.webContents.focus(),
         visible: () => this.#visible,
@@ -120,7 +129,7 @@ export class ElectronWebApp implements YouTube {
     // The identity comes first so every later handler sees (and keeps) its headers.
     this.#ownHooks.push(
       hooks.onBeforeSendHeaders((details) =>
-        desc.identity.headersFor(new URL(details.url), details.requestHeaders),
+        this.#desc.identity.headersFor(new URL(details.url), details.requestHeaders),
       ),
       hooks.onBeforeRequest(blockLocalFiles),
     );
@@ -132,11 +141,13 @@ export class ElectronWebApp implements YouTube {
     // The view may ask the Mac for nothing (no microphone, no camera). Its media permission *check*
     // is answered yes only for the App's own origin, and only for what choosing an output needs.
     this.#ses = ses;
-    if (desc.refuseDownloads) ses.on("will-download", this.#onDownload);
+    this.#syncDownloads();
     permissionOwners.set(ses, this);
     ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
     ses.setPermissionCheckHandler((_wc, permission, origin) => {
-      return allowsPermission(permission, origin, this.#enumerating, (o) => desc.isOwnOrigin(o));
+      return allowsPermission(permission, origin, this.#enumerating, (o) =>
+        this.#desc.isOwnOrigin(o),
+      );
     });
     this.#hooks = hooks;
     this.#preloads = new SessionPreloads(ses, join(app.getPath("userData"), desc.id), desc.id);
@@ -248,8 +259,15 @@ export class ElectronWebApp implements YouTube {
       this.#applyZoom();
       this.#guard.navigated(url);
     });
-    // While a Continue open is pending, the page may not leave the App's own sites (a redirect included): cancel and go home.
-    const police = (event: { url?: string; preventDefault(): void }, url?: string) => {
+    // While a Continue open is pending (or in strict mode), the top frame may not leave the App's own
+    // sites (a redirect included). Subframes (e.g. cross-origin player iframes) are not policed here.
+    const police = (
+      event: { url?: string; isMainFrame?: boolean; preventDefault(): void },
+      url?: string,
+      _isInPlace?: boolean,
+      isMainFrame?: boolean,
+    ) => {
+      if (event.isMainFrame === false || isMainFrame === false) return;
       if (!this.#core.allowNavigation(url ?? event.url ?? "")) event.preventDefault();
     };
     wc.on("will-navigate", police);
@@ -373,6 +391,7 @@ export class ElectronWebApp implements YouTube {
     for (const off of [...this.#ownHooks.splice(0), ...this.#addonRequests.splice(0)]) off();
     this.#preloads.clear();
     releaseRequestHooks(this.#ses);
+    this.#refusesDownloads = false;
     this.#ses.off("will-download", this.#onDownload);
     // Only if no newer host took the handlers over since.
     if (permissionOwners.get(this.#ses) === this) {
@@ -630,14 +649,36 @@ export class ElectronWebApp implements YouTube {
     this.#load();
   }
 
+  /** Reconciles the session `will-download` listener with `this.#desc.refuseDownloads`. */
+  #syncDownloads(): void {
+    const want = this.#desc.refuseDownloads === true;
+    if (want === this.#refusesDownloads) return;
+    this.#refusesDownloads = want;
+    if (want) this.#ses.on("will-download", this.#onDownload);
+    else this.#ses.off("will-download", this.#onDownload);
+  }
+
   /**
    * Re-scan in place (Ticket #90; no reload): apply a refreshed description — focus hints, search,
-   * settled home origin — to the running page; re-register the page-focus hook with new hints.
+   * settled home origin, download policy, zoom — to both future loads (preloads) and the live document.
    */
   applySite(desc: WebAppDescription): void {
+    if (this.#disposed) return;
+    const prevHideScrollbars = this.#desc.hideScrollbars === true;
     this.#desc = desc;
+    this.#syncDownloads();
     this.#core.applySite(desc);
-    if (this.#started) this.#applyAddons(this.#appliedAddons);
+    this.#applyAddons(this.#appliedAddons);
+    this.#applyZoom();
+    if (!this.#started) return;
+    if (desc.focus) {
+      void this.#view.webContents
+        .executeJavaScript(updatePageFocusScript(desc.focus.selectors, desc.focus.layout))
+        .catch(() => {});
+    }
+    if (!prevHideScrollbars && desc.hideScrollbars) {
+      void this.#view.webContents.insertCSS(HIDE_SCROLLBARS_CSS).catch(() => {});
+    }
   }
 
   /** The page hooks runtime, the App's own functions, then each enabled add-on's; request handlers follow the same set. */

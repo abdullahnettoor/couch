@@ -64,7 +64,7 @@ async function addApp(phone: FakePhone, url: string) {
   await focusLabel(phone, "Add app");
   await phone.press("ok");
   expect(h.screen.last.screenTyping).toBe("appUrl");
-  await phone.send({ command: "typeText", args: { text: url } });
+  phone.send({ command: "typeText", args: { text: url } });
   await phone.press({ command: "typeSubmit" });
   await phone.settle();
 }
@@ -108,7 +108,7 @@ describe("Added Web Apps", () => {
     await focusLabel(phone, "Add app");
     await phone.press("ok"); // opens a typing session owned by this phone
     expect(h.screen.last.screenTyping).toBe("appUrl");
-    await phone.send({ command: "typeText", args: { text: "https://another.example.org/" } });
+    phone.send({ command: "typeText", args: { text: "https://another.example.org/" } });
     await phone.press({ command: "typeSubmit" });
     await phone.settle();
     expect(dynamicApps.created.map((a) => a.url)).toContain("https://another.example.org/");
@@ -197,7 +197,7 @@ describe("Added Web Apps", () => {
       await pressMenu(phone, "Rename");
       // inline typing for the new name
       expect(h.screen.last.screenTyping).toBeTruthy();
-      await phone.send({ command: "typeText", args: { text: "My Streaming" } });
+      phone.send({ command: "typeText", args: { text: "My Streaming" } });
       await phone.press({ command: "typeSubmit" });
       await phone.settle();
 
@@ -272,12 +272,20 @@ function storeRead(h: Harness, id: string): boolean {
 }
 
 describe("strict blocking: Popup blocked toast (ADR 0003)", () => {
-  test("a suppressed window.open popup shows a brief 'Popup blocked' toast; nothing opens", async () => {
+  test("a suppressed window.open popup shows a brief 'Popup blocked' toast when the App is in front; backgrounded Apps stay quiet", async () => {
     const { phone, dynamicApps } = await start(true);
     await addApp(phone, "streaming.example.com");
     const created = dynamicApps.created[0]!;
     const app = dynamicApps.apps.get(created.id)!;
-    // emit like the Electron host would
+
+    // While the App is in the background (still on Settings/Home), no toast interrupts the Screen.
+    (app as any).emit({ type: "popupBlocked" });
+    await h.settle();
+    expect(h.screen.last.state.toast).not.toBe("Popup blocked");
+
+    // Open the App in front: a suppressed popup now surfaces the toast.
+    await phone.press({ command: "openApp", args: { app: created.id } });
+    await phone.settle();
     (app as any).emit({ type: "popupBlocked" });
     await h.settle();
     expect(h.screen.last.state.toast).toBe("Popup blocked");

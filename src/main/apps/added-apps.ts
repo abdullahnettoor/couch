@@ -38,7 +38,7 @@ export interface AddedWebAppRecord {
    * `"user"`-chosen or `"probed"` one. Absent on records written before this field existed.
    */
   labelSource?: AddedLabelSource;
-  /** The household manually renamed this App; Re-scan never overwrites its name or icon. */
+  /** The household manually renamed this App; Re-scan never overwrites its name. */
   renamed?: boolean;
 }
 
@@ -188,7 +188,13 @@ export function addedWebAppDescription(
   const homePath = home.pathname;
   const site = record.site;
   const homeKey = titleKey(home.toString());
-  const ownOrigin = (candidate: string): boolean => candidate === origin;
+  const ownOrigin = (candidate: string): boolean => {
+    try {
+      return new URL(candidate).origin === origin;
+    } catch {
+      return false;
+    }
+  };
   const artworkHost = home.hostname.replace(/^www\./i, "");
   return {
     id: record.id,

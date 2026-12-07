@@ -207,7 +207,7 @@ describe("Re-scan name policy", () => {
     await openSettingsMenu(phone, "streaming.example.com");
     await focusLabel(phone, "Rename");
     await phone.press("ok");
-    await phone.send({ command: "typeText", args: { text: "My Streaming" } });
+    phone.send({ command: "typeText", args: { text: "My Streaming" } });
     await phone.press({ command: "typeSubmit" });
     await phone.settle();
 
@@ -219,6 +219,96 @@ describe("Re-scan name policy", () => {
 
     const persisted = readAddedWebApps(store).find((a) => a.id === "streaming")!;
     expect(persisted.label).toBe("My Streaming");
+  });
+
+  test("Rename preserves only the user-edited label; Re-scan still refreshes a stale or missing site icon", async () => {
+    const probe = new FakeSiteProbe();
+    probe.result = {
+      title: "Scraped Site Title",
+      icon: "https://streaming.example.com/fresh-icon.png",
+    };
+    const { phone, store } = await start(probe, {
+      label: "My Streaming",
+      renamed: true,
+      labelSource: "user",
+      site: { icon: "https://streaming.example.com/stale-gate-icon.png" },
+    });
+
+    await openSettingsMenu(phone, "My Streaming");
+    await focusLabel(phone, "Re-scan");
+    await phone.press("ok");
+    await phone.settle();
+    await settle();
+
+    const persisted = readAddedWebApps(store).find((a) => a.id === "streaming")!;
+    expect(persisted.label).toBe("My Streaming");
+    expect(persisted.site?.icon).toBe("https://streaming.example.com/fresh-icon.png");
+  });
+
+  test("Re-scan on a gated page preserves all prior persisted config (search, focus, text size, scrollbars, back policy, icon, home URL, label)", async () => {
+    const probe = new FakeSiteProbe();
+    probe.result = {
+      gated: true,
+      homeUrl: "https://streaming.example.com/cdn-cgi/challenge",
+      title: "Just a moment...",
+      icon: "https://streaming.example.com/cf-favicon.ico",
+    };
+    const { phone, store, dynamicApps } = await start(probe, {
+      label: "streaming.example.com",
+      labelSource: "gate",
+      url: "https://streaming.example.com/home",
+      site: {
+        icon: "https://streaming.example.com/known-icon.png",
+        searchUrlFor: "https://streaming.example.com/search?q=%s",
+        focus: { selectors: [".card"], layout: { rows: { row: ".rail" } } },
+        textSize: 1440,
+        hideScrollbars: false,
+        backByHistory: false,
+      },
+    });
+
+    await openSettingsMenu(phone, "streaming.example.com");
+    await focusLabel(phone, "Re-scan");
+    await phone.press("ok");
+    await phone.settle();
+    await settle();
+
+    const persisted = readAddedWebApps(store).find((a) => a.id === "streaming")!;
+    expect(persisted.url).toBe("https://streaming.example.com/home");
+    expect(persisted.label).toBe("streaming.example.com");
+    expect(persisted.site).toEqual({
+      icon: "https://streaming.example.com/known-icon.png",
+      searchUrlFor: "https://streaming.example.com/search?q=%s",
+      focus: { selectors: [".card"], layout: { rows: { row: ".rail" } } },
+      textSize: 1440,
+      hideScrollbars: false,
+      backByHistory: false,
+    });
+    expect(dynamicApps.applied).toHaveLength(0);
+  });
+
+  test("a failed Re-scan keeps the previously persisted site config intact", async () => {
+    const probe = new FakeSiteProbe();
+    probe.result = { failed: true };
+    const { phone, store } = await start(probe, {
+      label: "Streaming",
+      site: {
+        icon: "https://streaming.example.com/icon.png",
+        searchUrlFor: "https://streaming.example.com/search?q=%s",
+        textSize: 1440,
+      },
+    });
+
+    await openSettingsMenu(phone, "Streaming");
+    await focusLabel(phone, "Re-scan");
+    await phone.press("ok");
+    await phone.settle();
+    await settle();
+
+    const persisted = readAddedWebApps(store).find((a) => a.id === "streaming")!;
+    expect(persisted.site?.icon).toBe("https://streaming.example.com/icon.png");
+    expect(persisted.site?.searchUrlFor).toBe("https://streaming.example.com/search?q=%s");
+    expect(persisted.site?.textSize).toBe(1440);
   });
 
   test("overwrites a fallback title when not manually renamed", async () => {

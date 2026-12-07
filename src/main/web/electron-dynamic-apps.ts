@@ -61,7 +61,7 @@ export class ElectronDynamicApps implements DynamicApps {
     await ses.clearStorageData().catch(() => {});
     await ses.clearCache().catch(() => {});
     await ses.clearAuthCache().catch(() => {});
-    await ses.flushStorageData();
+    ses.flushStorageData();
   }
 
   async removeApp(id: string, partition: string, _app: App | undefined): Promise<void> {
@@ -77,7 +77,7 @@ export class ElectronDynamicApps implements DynamicApps {
     await ses.clearStorageData().catch(() => {});
     await ses.clearCache().catch(() => {});
     await ses.clearAuthCache().catch(() => {});
-    await ses.flushStorageData();
+    ses.flushStorageData();
     // remove the on-disk Chromium partition folder, best-effort
     try {
       const name = partition.startsWith("persist:")

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { pageFocusFunction, type FocusLayout } from "./page-focus.ts";
+import { pageFocusFunction, updatePageFocusScript, type FocusLayout } from "./page-focus.ts";
 import { runFocusScript } from "./page-focus-runner.ts";
 import { snapshotPage, type SnapNode, type Snapshot } from "./snapshot-page.ts";
 
@@ -246,5 +246,30 @@ describe("DOM fullscreen", () => {
     (p.page.doc as { webkitFullscreenElement?: unknown }).webkitFullscreenElement = null;
     p.fire("webkitfullscreenchange", null);
     expect(p.ring.style.display).toBe("block");
+  });
+});
+
+describe("in-place Re-scan focus update (no reload)", () => {
+  test("updatePageFocusScript refreshes selectors and layout on a live page without duplicating listeners", () => {
+    const p = cardRig(
+      page([
+        {
+          t: "div",
+          a: { class: "custom-tile", "data-name": "tile" },
+          r: [300, 300, 200, 100],
+          c: [{ t: "span", r: [300, 300, 200, 100], x: "Custom" }],
+        },
+      ]),
+    );
+    // Before Re-scan: plain div.custom-tile is not a focus target.
+    expect(p.ring.style.display).toBe("none");
+
+    // Apply refreshed selectors in place without reloading.
+    p.run(updatePageFocusScript([".custom-tile"], {}));
+    expect(p.ring.style.display).toBe("block");
+    const tile = p.page.all.find((e) => e.attrs.class === "custom-tile")!;
+    p.key("Enter");
+    // Exactly one click (no duplicate keydown listeners installed).
+    expect(tile.clicks).toBe(1);
   });
 });
