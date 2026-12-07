@@ -169,6 +169,7 @@ vi.mock("electron", () => {
   };
 });
 
+import { addedWebAppDescription } from "../apps/added-apps.ts";
 import { bitchordDescription } from "../apps/bitchord/bitchord-web.ts";
 import { HOST_CONSOLE_PREFIX } from "./couch-host.ts";
 import { netflixDescription } from "../apps/netflix/netflix-web.ts";
@@ -887,11 +888,105 @@ describe("strict blocking (always on; ADR 0003)", () => {
     web.dispose();
   });
 
-  test("a download on an App that refuses them is cancelled", () => {
-    const web = new ElectronWebApp({ ...netflix, refuseDownloads: true }, win);
+  test("a download on an Added Web App cancels and prevents default", () => {
+    const added = addedWebAppDescription({
+      id: "stream",
+      kind: "added",
+      label: "Stream",
+      url: "https://stream.example/",
+    });
+    const web = new ElectronWebApp(added, win);
+    const preventDefault = vi.fn();
     const cancel = vi.fn();
-    (fake.held["on:will-download"] as any)({}, { cancel });
+    (fake.held["on:will-download"] as any)({ preventDefault }, { cancel });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
     expect(cancel).toHaveBeenCalledTimes(1);
+    web.dispose();
+  });
+
+  test("subframe redirects (e.g. cross-origin player iframes) are allowed while top-frame off-origin redirects are blocked", () => {
+    const added = addedWebAppDescription({
+      id: "stream",
+      kind: "added",
+      label: "Stream",
+      url: "https://stream.example/",
+    });
+    const web = new ElectronWebApp(added, win);
+    const wc = fake.views.at(-1)!;
+
+    // Cross-origin player iframe redirect (isMainFrame: false) must pass.
+    const subEvent = {
+      url: "https://embed.vidrift.net/player",
+      isMainFrame: false,
+      preventDefault: vi.fn(),
+    };
+    wc.emit("will-redirect", subEvent, subEvent.url, false, false);
+    expect(subEvent.preventDefault).not.toHaveBeenCalled();
+
+    // Top-frame off-origin ad redirect (isMainFrame: true) must be cancelled.
+    const topEvent = {
+      url: "https://ads.example/click",
+      isMainFrame: true,
+      preventDefault: vi.fn(),
+    };
+    wc.emit("will-redirect", topEvent, topEvent.url, false, true);
+    expect(topEvent.preventDefault).toHaveBeenCalledTimes(1);
+    web.dispose();
+  });
+
+  test("applySite updates settled origin (strict blocking + permissions) and textSize in place without reloading", async () => {
+    winWidth.pt = 1920;
+    const initial = addedWebAppDescription({
+      id: "mirror",
+      kind: "added",
+      label: "Mirror",
+      url: "https://net11.cc/verify2",
+    });
+    const web = new ElectronWebApp(initial, win);
+    const wc = fake.views.at(-1)!;
+    web.show();
+    await vi.waitFor(() => expect(wc.loads).toContain("https://net11.cc/verify2"));
+    const loadsBefore = wc.loads.length;
+
+    const refreshed = addedWebAppDescription({
+      id: "mirror",
+      kind: "added",
+      label: "NetMirror",
+      url: "https://net22.cc/home",
+      site: { textSize: 1600 },
+    });
+    web.applySite(refreshed);
+
+    // No reload happened.
+    expect(wc.loads.length).toBe(loadsBefore);
+    // Strict blocking now allows the new settled origin and blocks the old one.
+    const newOriginEvent = {
+      url: "https://net22.cc/watch/1",
+      isMainFrame: true,
+      preventDefault: vi.fn(),
+    };
+    wc.emit("will-navigate", newOriginEvent, newOriginEvent.url, false, true);
+    expect(newOriginEvent.preventDefault).not.toHaveBeenCalled();
+
+    const oldOriginEvent = {
+      url: "https://net11.cc/verify2",
+      isMainFrame: true,
+      preventDefault: vi.fn(),
+    };
+    wc.emit("will-navigate", oldOriginEvent, oldOriginEvent.url, false, true);
+    expect(oldOriginEvent.preventDefault).toHaveBeenCalledTimes(1);
+
+    // Permission checks follow the refreshed origin.
+    const check = fake.held.permissionCheck as (
+      wc: unknown,
+      permission: string,
+      origin: string,
+    ) => boolean;
+    expect(check(wc, "speaker-selection", "https://net22.cc/")).toBe(true);
+    expect(check(wc, "speaker-selection", "https://net11.cc/")).toBe(false);
+
+    // Zoom updated in place for the new textSize (1920 / 1600 = 1.2).
+    expect(wc.zoom).toBeCloseTo(1.2, 5);
     web.dispose();
   });
 });

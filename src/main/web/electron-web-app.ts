@@ -83,7 +83,10 @@ export class ElectronWebApp implements YouTube {
   #ses: Session;
   #addonRequests: Array<() => void> = [];
   #ownHooks: Array<() => void> = [];
-  #onDownload = (_event: unknown, item: { cancel(): void }) => item.cancel();
+  #onDownload = (event: { preventDefault?(): void }, item: { cancel(): void }) => {
+    event?.preventDefault?.();
+    item?.cancel();
+  };
   #textSize: TextSize = "default";
   #onResize = () => {
     this.#fit();
@@ -105,7 +108,7 @@ export class ElectronWebApp implements YouTube {
         url: () => this.#view.webContents.getURL(),
         load: (url) =>
           void this.#view.webContents
-            .loadURL(url, { userAgent: desc.identity.userAgent })
+            .loadURL(url, { userAgent: this.#desc.identity.userAgent })
             .catch(() => {}),
         focus: () => this.#view.webContents.focus(),
         visible: () => this.#visible,
@@ -120,7 +123,7 @@ export class ElectronWebApp implements YouTube {
     // The identity comes first so every later handler sees (and keeps) its headers.
     this.#ownHooks.push(
       hooks.onBeforeSendHeaders((details) =>
-        desc.identity.headersFor(new URL(details.url), details.requestHeaders),
+        this.#desc.identity.headersFor(new URL(details.url), details.requestHeaders),
       ),
       hooks.onBeforeRequest(blockLocalFiles),
     );
@@ -136,7 +139,9 @@ export class ElectronWebApp implements YouTube {
     permissionOwners.set(ses, this);
     ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
     ses.setPermissionCheckHandler((_wc, permission, origin) => {
-      return allowsPermission(permission, origin, this.#enumerating, (o) => desc.isOwnOrigin(o));
+      return allowsPermission(permission, origin, this.#enumerating, (o) =>
+        this.#desc.isOwnOrigin(o),
+      );
     });
     this.#hooks = hooks;
     this.#preloads = new SessionPreloads(ses, join(app.getPath("userData"), desc.id), desc.id);
@@ -248,8 +253,15 @@ export class ElectronWebApp implements YouTube {
       this.#applyZoom();
       this.#guard.navigated(url);
     });
-    // While a Continue open is pending, the page may not leave the App's own sites (a redirect included): cancel and go home.
-    const police = (event: { url?: string; preventDefault(): void }, url?: string) => {
+    // While a Continue open is pending (or in strict mode), the top frame may not leave the App's own
+    // sites (a redirect included). Subframes (e.g. cross-origin player iframes) are not policed here.
+    const police = (
+      event: { url?: string; isMainFrame?: boolean; preventDefault(): void },
+      url?: string,
+      _isInPlace?: boolean,
+      isMainFrame?: boolean,
+    ) => {
+      if (event.isMainFrame === false || isMainFrame === false) return;
       if (!this.#core.allowNavigation(url ?? event.url ?? "")) event.preventDefault();
     };
     wc.on("will-navigate", police);
@@ -637,7 +649,8 @@ export class ElectronWebApp implements YouTube {
   applySite(desc: WebAppDescription): void {
     this.#desc = desc;
     this.#core.applySite(desc);
-    if (this.#started) this.#applyAddons(this.#appliedAddons);
+    this.#applyAddons(this.#appliedAddons);
+    this.#applyZoom();
   }
 
   /** The page hooks runtime, the App's own functions, then each enabled add-on's; request handlers follow the same set. */

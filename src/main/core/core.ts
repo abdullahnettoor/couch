@@ -2120,17 +2120,22 @@ export class Core {
     const live = app.currentUrl?.();
     const scanUrl = (live && normalizeAddedWebAppUrl(live)) || record.url;
     const probe = await this.#siteProbe.probe(scanUrl).catch((): SiteProbeResult => ({}));
+    if (probe.failed) return false;
 
     // Settled home origin after scanning replaces what was there.
     const homeUrl = (probe.homeUrl && normalizeAddedWebAppUrl(probe.homeUrl)) || record.url;
     const prev = record.site ?? {};
     const site = siteConfigFromProbe(probe); // refreshed focus hints, search, etc.
 
-    // Title/icon overwrite policy: only a still-fallback/gate, never-manually-renamed App.
-    const canReplaceName = canReplaceAddedName(record);
+    // Name policy: only replace a fallback/gate title on a non-gated scan when never manually renamed.
+    // Icon policy: Rename only sets a label, so Re-scan refreshes the site icon on non-gated pages
+    // and keeps any previously known icon when none was found (or while gated).
+    const canReplaceName = canReplaceAddedName(record) && !probe.gated;
     if (!canReplaceName) {
       if (prev.title !== undefined) site.title = prev.title;
       else delete site.title;
+    }
+    if (probe.gated || !site.icon) {
       if (prev.icon !== undefined) site.icon = prev.icon;
       else delete site.icon;
     }
@@ -2307,7 +2312,7 @@ export class Core {
         break;
       case "popupBlocked":
         // Strict blocking (ADR 0003): a window.open popup was suppressed; nothing opens, nothing is spoofed.
-        this.#toast(POPUP_BLOCKED_TOAST);
+        if (this.#state.view === "app" && front) this.#toast(POPUP_BLOCKED_TOAST);
         break;
       case "searchOpened":
         if (

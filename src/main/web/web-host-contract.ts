@@ -792,6 +792,36 @@ export function describeWebHostContract(
         rig.loaded();
         expect(rig.navigateTop("https://accounts.example/sso", "navigate")).toBe(true);
       });
+
+      test("strict mode stays enforced after a pending Continue open settles or is blocked", async () => {
+        const title = "https://www.netflix.com/watch/80100172";
+        const strict = { ...contractDescription, strictBlocking: true };
+
+        // Case 1: pending Continue open settles normally -> strict blocking remains active afterwards.
+        const settled = makeRig(strict);
+        await settled.show();
+        settled.loaded();
+        settled.host.openAt(title);
+        expect(settled.navigateTop(title, "navigate")).toBe(true);
+        settled.loaded();
+        expect(settled.navigateTop("https://ads.example/redirect", "redirect")).toBe(false);
+        expect(settled.navigateTop("https://ads.example/landing", "navigate")).toBe(false);
+        expect(settled.events.filter((e) => e.type === "blocked")).toHaveLength(0);
+
+        // Case 2: pending Continue open redirects off-origin -> cancelled, emits blocked, reloads home,
+        // and strict blocking remains active for subsequent top-frame off-origin moves.
+        const blockedRig = makeRig(strict);
+        await blockedRig.show();
+        blockedRig.loaded();
+        blockedRig.host.openAt(title);
+        const before = blockedRig.loads().length;
+        expect(blockedRig.navigateTop("https://phish.example/ad", "redirect")).toBe(false);
+        expect(blockedRig.events.filter((e) => e.type === "blocked")).toHaveLength(1);
+        await vi.waitFor(() => expect(blockedRig.loads().slice(before)).toEqual([strict.url]));
+        // Subsequent off-origin top-frame move is still cancelled without emitting another `blocked`.
+        expect(blockedRig.navigateTop("https://ads.example/second", "redirect")).toBe(false);
+        expect(blockedRig.events.filter((e) => e.type === "blocked")).toHaveLength(1);
+      });
     });
 
     describe("keys and Back", () => {

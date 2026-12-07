@@ -53,7 +53,7 @@ async function addApp(phone: FakePhone, url: string) {
   }
   await phone.press("ok"); // Add app
   expect(h.screen.last.screenTyping).toBe("appUrl");
-  await phone.send({ command: "typeText", args: { text: url } });
+  phone.send({ command: "typeText", args: { text: url } });
   await phone.press({ command: "typeSubmit" });
   await phone.settle();
 }

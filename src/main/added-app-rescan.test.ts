@@ -207,7 +207,7 @@ describe("Re-scan name policy", () => {
     await openSettingsMenu(phone, "streaming.example.com");
     await focusLabel(phone, "Rename");
     await phone.press("ok");
-    await phone.send({ command: "typeText", args: { text: "My Streaming" } });
+    phone.send({ command: "typeText", args: { text: "My Streaming" } });
     await phone.press({ command: "typeSubmit" });
     await phone.settle();
 
@@ -219,6 +219,78 @@ describe("Re-scan name policy", () => {
 
     const persisted = readAddedWebApps(store).find((a) => a.id === "streaming")!;
     expect(persisted.label).toBe("My Streaming");
+  });
+
+  test("Rename preserves only the user-edited label; Re-scan still refreshes a stale or missing site icon", async () => {
+    const probe = new FakeSiteProbe();
+    probe.result = {
+      title: "Scraped Site Title",
+      icon: "https://streaming.example.com/fresh-icon.png",
+    };
+    const { phone, store } = await start(probe, {
+      label: "My Streaming",
+      renamed: true,
+      labelSource: "user",
+      site: { icon: "https://streaming.example.com/stale-gate-icon.png" },
+    });
+
+    await openSettingsMenu(phone, "My Streaming");
+    await focusLabel(phone, "Re-scan");
+    await phone.press("ok");
+    await phone.settle();
+    await settle();
+
+    const persisted = readAddedWebApps(store).find((a) => a.id === "streaming")!;
+    expect(persisted.label).toBe("My Streaming");
+    expect(persisted.site?.icon).toBe("https://streaming.example.com/fresh-icon.png");
+  });
+
+  test("Re-scan on a gated page does not overwrite the label with a gate title or clobber a known icon", async () => {
+    const probe = new FakeSiteProbe();
+    probe.result = {
+      gated: true,
+      title: "Just a moment...",
+      icon: "https://streaming.example.com/cf-favicon.ico",
+    };
+    const { phone, store } = await start(probe, {
+      label: "streaming.example.com",
+      labelSource: "gate",
+      site: { icon: "https://streaming.example.com/known-icon.png" },
+    });
+
+    await openSettingsMenu(phone, "streaming.example.com");
+    await focusLabel(phone, "Re-scan");
+    await phone.press("ok");
+    await phone.settle();
+    await settle();
+
+    const persisted = readAddedWebApps(store).find((a) => a.id === "streaming")!;
+    expect(persisted.label).toBe("streaming.example.com");
+    expect(persisted.site?.icon).toBe("https://streaming.example.com/known-icon.png");
+  });
+
+  test("a failed Re-scan keeps the previously persisted site config intact", async () => {
+    const probe = new FakeSiteProbe();
+    probe.result = { failed: true };
+    const { phone, store } = await start(probe, {
+      label: "Streaming",
+      site: {
+        icon: "https://streaming.example.com/icon.png",
+        searchUrlFor: "https://streaming.example.com/search?q=%s",
+        textSize: 1440,
+      },
+    });
+
+    await openSettingsMenu(phone, "Streaming");
+    await focusLabel(phone, "Re-scan");
+    await phone.press("ok");
+    await phone.settle();
+    await settle();
+
+    const persisted = readAddedWebApps(store).find((a) => a.id === "streaming")!;
+    expect(persisted.site?.icon).toBe("https://streaming.example.com/icon.png");
+    expect(persisted.site?.searchUrlFor).toBe("https://streaming.example.com/search?q=%s");
+    expect(persisted.site?.textSize).toBe(1440);
   });
 
   test("overwrites a fallback title when not manually renamed", async () => {

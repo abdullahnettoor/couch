@@ -1,3 +1,4 @@
+import { Script } from "node:vm";
 import { describe, expect, test, vi } from "vite-plus/test";
 
 vi.mock("electron", () => ({ BrowserWindow: class {} }));
@@ -7,7 +8,7 @@ const { PROBE_SCRIPT, PROBE_TIMEOUT_MS, detectGated, readSiteProbeResult } =
 
 describe("PROBE_SCRIPT", () => {
   test("is valid JavaScript, single-load, deterministic (no LLM/API key, no network beyond the site's own manifest)", () => {
-    expect(() => new Function(PROBE_SCRIPT)).not.toThrow();
+    expect(() => new Script(PROBE_SCRIPT)).not.toThrow();
     expect(PROBE_SCRIPT).not.toMatch(/fetch\((?!link\.href)/); // only fetches the page's own manifest
     expect(PROBE_SCRIPT).not.toMatch(/api[_-]?key|openai|anthropic/i);
   });
