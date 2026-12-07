@@ -245,17 +245,26 @@ describe("Re-scan name policy", () => {
     expect(persisted.site?.icon).toBe("https://streaming.example.com/fresh-icon.png");
   });
 
-  test("Re-scan on a gated page does not overwrite the label with a gate title or clobber a known icon", async () => {
+  test("Re-scan on a gated page preserves all prior persisted config (search, focus, text size, scrollbars, back policy, icon, home URL, label)", async () => {
     const probe = new FakeSiteProbe();
     probe.result = {
       gated: true,
+      homeUrl: "https://streaming.example.com/cdn-cgi/challenge",
       title: "Just a moment...",
       icon: "https://streaming.example.com/cf-favicon.ico",
     };
-    const { phone, store } = await start(probe, {
+    const { phone, store, dynamicApps } = await start(probe, {
       label: "streaming.example.com",
       labelSource: "gate",
-      site: { icon: "https://streaming.example.com/known-icon.png" },
+      url: "https://streaming.example.com/home",
+      site: {
+        icon: "https://streaming.example.com/known-icon.png",
+        searchUrlFor: "https://streaming.example.com/search?q=%s",
+        focus: { selectors: [".card"], layout: { rows: { row: ".rail" } } },
+        textSize: 1440,
+        hideScrollbars: false,
+        backByHistory: false,
+      },
     });
 
     await openSettingsMenu(phone, "streaming.example.com");
@@ -265,8 +274,17 @@ describe("Re-scan name policy", () => {
     await settle();
 
     const persisted = readAddedWebApps(store).find((a) => a.id === "streaming")!;
+    expect(persisted.url).toBe("https://streaming.example.com/home");
     expect(persisted.label).toBe("streaming.example.com");
-    expect(persisted.site?.icon).toBe("https://streaming.example.com/known-icon.png");
+    expect(persisted.site).toEqual({
+      icon: "https://streaming.example.com/known-icon.png",
+      searchUrlFor: "https://streaming.example.com/search?q=%s",
+      focus: { selectors: [".card"], layout: { rows: { row: ".rail" } } },
+      textSize: 1440,
+      hideScrollbars: false,
+      backByHistory: false,
+    });
+    expect(dynamicApps.applied).toHaveLength(0);
   });
 
   test("a failed Re-scan keeps the previously persisted site config intact", async () => {

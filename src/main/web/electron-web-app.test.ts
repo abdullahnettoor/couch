@@ -953,12 +953,23 @@ describe("strict blocking (always on; ADR 0003)", () => {
       kind: "added",
       label: "NetMirror",
       url: "https://net22.cc/home",
-      site: { textSize: 1600 },
+      site: {
+        textSize: 1600,
+        focus: { selectors: [".live-card"], layout: { rows: { row: ".live-rail" } } },
+      },
     });
+    const reloadSpy = vi.spyOn(wc, "reload");
     web.applySite(refreshed);
 
-    // No reload happened.
+    // No reload happened, and live page-focus was updated in place via executeJavaScript.
     expect(wc.loads.length).toBe(loadsBefore);
+    expect(reloadSpy).not.toHaveBeenCalled();
+    expect(
+      wc.scripts.some(
+        (s) =>
+          s.includes("__couchUpdateFocus") && s.includes(".live-card") && s.includes(".live-rail"),
+      ),
+    ).toBe(true);
     // Strict blocking now allows the new settled origin and blocks the old one.
     const newOriginEvent = {
       url: "https://net22.cc/watch/1",
@@ -987,6 +998,25 @@ describe("strict blocking (always on; ADR 0003)", () => {
 
     // Zoom updated in place for the new textSize (1920 / 1600 = 1.2).
     expect(wc.zoom).toBeCloseTo(1.2, 5);
+    web.dispose();
+  });
+
+  test("applySite reconciles the session will-download listener when refuseDownloads changes", () => {
+    const web = new ElectronWebApp({ ...netflix, refuseDownloads: false }, win);
+    expect(fake.held["on:will-download"]).toBeUndefined();
+
+    // Turning refuseDownloads on attaches the listener and cancels downloads.
+    web.applySite({ ...netflix, refuseDownloads: true });
+    expect(fake.held["on:will-download"]).toBeTypeOf("function");
+    const preventDefault = vi.fn();
+    const cancel = vi.fn();
+    (fake.held["on:will-download"] as any)({ preventDefault }, { cancel });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledTimes(1);
+
+    // Turning refuseDownloads back off detaches the listener.
+    web.applySite({ ...netflix, refuseDownloads: false });
+    expect(fake.held["on:will-download"]).toBeUndefined();
     web.dispose();
   });
 });

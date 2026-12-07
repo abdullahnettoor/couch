@@ -1069,6 +1069,17 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
         ensure();
       } catch (e) {}
     };
+    // In-place Re-scan (Ticket #90): refresh selectors and layout hints on the live page without reloading.
+    window.__couchUpdateFocus = function (selector, layout) {
+      try {
+        SELECTOR = selector;
+        LAYOUT = layout || {};
+        MODALS = ['[role=dialog]', '[role=alertdialog]', '[aria-modal="true"]'].concat(LAYOUT.scopes || []).join(',');
+        BAR = LAYOUT.playerBar || null;
+        if (barOn && !BAR) barOff();
+        ensure();
+      } catch (e) {}
+    };
     // Whether a pop-up is on screen: Back should close it the site's way instead of going back in history. Never in a player.
     window.__couchPopupOpen = function () {
       try { return !noRing() && !!scopeEl(); } catch (e) { return false; }
@@ -1176,4 +1187,13 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
     else addEventListener('DOMContentLoaded', ensure, true);
   } catch (e) {}
 }`;
+}
+
+/** Script that refreshes a live page-focus instance's selectors and layout in place (no reload; Ticket #90). */
+export function updatePageFocusScript(
+  extraSelectors: string[] = [],
+  layout: FocusLayout = {},
+): string {
+  const selector = [...DEFAULT_FOCUS_SELECTORS, ...extraSelectors].join(",");
+  return `window.__couchUpdateFocus&&window.__couchUpdateFocus(${JSON.stringify(selector)},${JSON.stringify(layout)})`;
 }
