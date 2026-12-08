@@ -3,6 +3,7 @@ import { VIEW_LABELS } from "../../shared/protocol.ts";
 import { homeAppSwitch } from "../../shared/home-apps.ts";
 import { el, root } from "./dom.ts";
 import { glassRow, splitPage } from "./glass.ts";
+import { typingSlot } from "./typing.ts";
 
 /** A Settings group page (Remotes and Devices, Library, Apps) or an App's page: one row per item. */
 export function render(payload: ScreenPayload): void {
@@ -53,6 +54,13 @@ export function render(payload: ScreenPayload): void {
             value: rowValue(item.id, payload),
           }),
         );
+  if (view === "settingsApps") {
+    if (payload.screenTyping === "appUrl") {
+      const row = rows.find((node) => (node as HTMLElement).dataset.id === "add-app");
+      row?.querySelector(".v")?.replaceChildren(typingSlot());
+    }
+  }
+
   splitPage(
     { icon: "gear" },
     [
