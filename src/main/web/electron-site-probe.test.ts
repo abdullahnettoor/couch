@@ -130,12 +130,17 @@ describe("iconToDataUri & fetchIconDataUri", () => {
   test("fetchIconDataUri validates data: URIs (magic bytes + 256 KB cap) and rejects spoofed MIME headers", async () => {
     const fakeDataUri = `data:image/png;base64,${Buffer.from(htmlBytes).toString("base64")}`;
     const validDataUri = `data:image/png;base64,${Buffer.from(pngBytes).toString("base64")}`;
+    const multilineSvg =
+      'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg">\n<rect width="10" height="10"/>\n</svg>';
     const spoofedFetcher = async (): Promise<Response> =>
       new Response(htmlBytes, { status: 200, headers: { "content-type": "image/png" } });
     expect(
       await fetchIconDataUri([fakeDataUri, "https://x.example/spoof.png"], spoofedFetcher),
     ).toBeUndefined();
     expect(await fetchIconDataUri([fakeDataUri, validDataUri], spoofedFetcher)).toBe(validDataUri);
+    expect(await fetchIconDataUri([multilineSvg], spoofedFetcher)).toMatch(
+      /^data:image\/svg\+xml;base64,/,
+    );
   });
 
   test("fetchIconDataUri respects the overall deadline and stops when expired", async () => {

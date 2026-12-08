@@ -48,14 +48,19 @@ export const PROBE_SCRIPT = `(async function () {
         if (candidates.indexOf(abs) === -1) candidates.push(abs);
       } catch (e) {}
     }
-    function addLinks(selector) {
+    function addLinks(selector, max) {
       var links = Array.prototype.slice.call(document.querySelectorAll(selector));
       links.sort(function (a, b) { return iconSize({ sizes: b.getAttribute("sizes") }) - iconSize({ sizes: a.getAttribute("sizes") }); });
-      for (var k = 0; k < links.length; k++) addIcon(links[k].href || links[k].getAttribute("href"));
+      var added = 0;
+      for (var k = 0; k < links.length && added < max; k++) {
+        var before = candidates.length;
+        addIcon(links[k].href || links[k].getAttribute("href"));
+        if (candidates.length > before) added++;
+      }
     }
-    addLinks('link[rel~="apple-touch-icon"]');
+    addLinks('link[rel~="apple-touch-icon"]', 2);
     addIcon(out.manifestIcon);
-    addLinks('link[rel~="icon"], link[rel="shortcut icon"]');
+    addLinks('link[rel~="icon"], link[rel="shortcut icon"]', 2);
     addIcon("/favicon.ico");
     if (candidates.length) {
       out.icons = candidates.slice(0, 6);
@@ -315,7 +320,7 @@ function sniffImageMime(bytes: Uint8Array): string | undefined {
 
 /** Decode a `data:image/...` URI into raw bytes for size and magic-byte validation. */
 function decodeDataImageUri(uri: string): Uint8Array | undefined {
-  const m = /^data:image\/[a-z0-9.+-]+(;[^,]*)?,(.*)$/i.exec(uri);
+  const m = /^data:image\/[a-z0-9.+-]+(;[^,]*)?,(.*)$/is.exec(uri);
   if (!m) return undefined;
   const params = m[1] ?? "";
   const body = m[2] ?? "";
@@ -504,6 +509,7 @@ export class ElectronSiteProbe implements SiteProbe {
               if (scriptTimer) clearTimeout(scriptTimer);
             })
           : undefined;
+      if (raw === undefined) return { failed: true };
       const settledUrl = wc.getURL();
       const result = readSiteProbeResult(raw, settledUrl);
       const candidates = collectIconCandidates(raw, result.icon).map((c) =>

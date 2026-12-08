@@ -207,11 +207,14 @@ describe("settled home origin after loading", () => {
     expect(h.screen.last.addingApp).toEqual({ url: "https://slow.example/" });
     expect(h.screen.last.state.view).toBe("settingsApps");
 
-    // Back and OK do not leave the view or start a second concurrent probe while probing
+    // Back, OK, openApp and quickSettings do not leave the view or start a second probe while probing
     phone.send("back");
     phone.send("ok");
+    phone.send({ command: "openApp", args: { app: "youtube" } });
+    phone.send("quickSettings");
     await new Promise((r) => setTimeout(r, 30));
     expect(h.screen.last.state.view).toBe("settingsApps");
+    expect(h.screen.last.quick).toBeUndefined();
     expect(h.screen.last.addingApp).toEqual({ url: "https://slow.example/" });
     expect(probe.asked).toEqual(["https://slow.example/"]);
 

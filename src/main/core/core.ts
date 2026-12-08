@@ -1432,6 +1432,7 @@ export class Core {
     this.#armAmbient();
     if (this.#setup.isOpen && this.#confirmCommand(command)) return;
     if (this.#setup.handle(command)) return;
+    if (this.#addingApp) return;
     if (command.command === "openApp") {
       this.#openFromAnywhere(command.args?.app ?? "");
       this.#emit();
@@ -1443,7 +1444,6 @@ export class Core {
     }
     if (command.command === "showControls" && !this.#state.player) return;
     if (this.#confirmCommand(command)) return;
-    if (this.#addingApp) return;
     if (command.command === "focusAt") return this.#focusAt(command.args?.r, command.args?.c);
     if (this.#typingKeys(command, from)) return;
     if (this.#state.player && this.#player.command(command)) {
