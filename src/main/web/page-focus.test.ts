@@ -3,6 +3,7 @@ import { describe, expect, test } from "vite-plus/test";
 import {
   FIELD_BLURRED,
   FIELD_FOCUSED,
+  REFIND_WAIT_MS,
   pageFocusFunction,
   type FocusLayout,
   pickInDirection,
@@ -159,7 +160,13 @@ function setup(
         .filter((e) => {
           const r = e.rect;
           return (
-            e.connected && !e.hidden && x >= r.left && x < r.right && y >= r.top && y < r.bottom
+            e.connected &&
+            !e.hidden &&
+            e.pointerEvents !== "none" &&
+            x >= r.left &&
+            x < r.right &&
+            y >= r.top &&
+            y < r.bottom
           );
         })
         .reverse() // later in the document paints over earlier at the same layer
@@ -663,6 +670,7 @@ describe("page focus script", () => {
       expect(ring.style.display).toBe("none");
       expect(posted[0]).toMatchObject({ __couchFocus: "enter", dir: "down" });
 
+      fire("message", null, { data: { __couchFocus: "entered" }, source: iframe.contentWindow });
       key("ArrowRight");
       expect(posted[1]).toEqual({ __couchFocus: "key", key: "ArrowRight", dir: "right" });
 
@@ -680,6 +688,137 @@ describe("page focus script", () => {
       });
       expect(posted.at(-1)).toEqual({ __couchFocus: "blur" });
       expect(ring.style.display).toBe("block");
+    });
+
+    test("unresponsive iframe restores main-frame focus after timeout and __couchResetFocus clears active iframe", () => {
+      const topBtn = new El("servers", box(450, 20, 120, 36));
+      topBtn.layer = 1;
+      const iframe = new El("ad-frame", box(0, 0, 1000, 800), "IFRAME");
+      const posted: any[] = [];
+      iframe.contentWindow = { postMessage: (msg: any) => posted.push(msg) };
+      const { ring, key, fire, wait, run } = setup([topBtn, iframe]);
+
+      key("ArrowDown");
+      expect(ring.style.display).toBe("none");
+      wait(REFIND_WAIT_MS);
+      expect(ring.style.display).toBe("block");
+
+      // When acknowledged, __couchResetFocus blurs the iframe and restores main-frame ring.
+      key("ArrowDown");
+      fire("message", null, { data: { __couchFocus: "entered" }, source: iframe.contentWindow });
+      expect(ring.style.display).toBe("none");
+      run("window.__couchResetFocus()");
+      expect(posted.at(-1)).toEqual({ __couchFocus: "blur" });
+      expect(ring.style.display).toBe("block");
+    });
+
+    test("an open modal that closes by fading to opacity 0 restores opener focus", () => {
+      const opener = new El("open-menu", box(450, 380, 100, 50));
+      const dialog = new El("menu", box(300, 200, 400, 300), "DIV");
+      dialog.modal = true;
+      dialog.layer = 2;
+      const item = new El("item", box(340, 240, 200, 40));
+      item.parent = dialog;
+      item.layer = 2;
+      dialog.opacity = "0";
+      dialog.pointerEvents = "none";
+
+      const { ring, key, mutate } = setup([opener, dialog, item]);
+      expect(ring.style.display).toBe("block");
+      dialog.opacity = "1";
+      dialog.pointerEvents = "auto";
+      mutate();
+      key("Enter");
+      expect(item.clicks).toBe(1);
+
+      dialog.opacity = "0";
+      dialog.pointerEvents = "none";
+      mutate();
+      key("Enter");
+      expect(opener.clicks).toBe(1);
+    });
+
+    test("child frame ignores non-parent postMessage and acknowledges parent enter/key/blur", () => {
+      const play = new El("play", box(40, 700, 44, 44));
+      const parentPosted: any[] = [];
+      const parentWin = { postMessage: (msg: any) => parentPosted.push(msg) };
+      const els = [play];
+      const childDoc: any = {
+        activeElement: null,
+        readyState: "complete",
+        body: { appendChild: () => {} },
+        documentElement: {
+          attrs: new Set<string>(),
+          children: [] as any[],
+          appendChild(n: any) {
+            this.children.push(n);
+          },
+          setAttribute(n: string) {
+            this.attrs.add(n);
+          },
+          getAttribute() {
+            return null;
+          },
+          removeAttribute(n: string) {
+            this.attrs.delete(n);
+          },
+        },
+        querySelectorAll: (sel: string) =>
+          sel === "video" || sel === "iframe" || /dialog|modal/.test(sel) ? [] : els,
+        elementsFromPoint: (x: number, y: number) =>
+          els.filter(
+            (e) => x >= e.rect.left && x < e.rect.right && y >= e.rect.top && y < e.rect.bottom,
+          ),
+        elementFromPoint: (x: number, y: number) => childDoc.elementsFromPoint(x, y)[0] ?? null,
+      };
+      const listeners: Record<string, Function[]> = {};
+      const ring: any = { style: {}, remove() {}, setAttribute() {} };
+      childDoc.createElement = () => ring;
+      const sandbox: any = {
+        document: childDoc,
+        location: { href: "https://embed.example/play" },
+        innerWidth: 1000,
+        innerHeight: 800,
+        scrollX: 0,
+        scrollY: 0,
+        top: parentWin,
+        parent: parentWin,
+        console: { warn() {}, debug() {} },
+        addEventListener: (t: string, f: Function) => (listeners[t] ??= []).push(f),
+        getComputedStyle: () => ({
+          visibility: "visible",
+          display: "block",
+          opacity: "1",
+          pointerEvents: "auto",
+        }),
+        requestAnimationFrame: (f: Function) => f(),
+        setTimeout: (f: Function) => f(),
+        MouseEvent: class {},
+        MutationObserver: class {
+          observe() {}
+        },
+      };
+      sandbox.window = sandbox;
+      vm.createContext(sandbox);
+      vm.runInContext(`(${pageFocusFunction()})()`, sandbox);
+      const sendMsg = (data: any, source: any) => {
+        for (const f of listeners.message ?? []) f({ data, source });
+      };
+
+      // Dormant initially; spoofed message from non-parent is ignored.
+      expect(ring.style.display).toBe("none");
+      sendMsg({ __couchFocus: "enter", dir: "down" }, { other: true });
+      expect(ring.style.display).toBe("none");
+      expect(parentPosted).toEqual([]);
+
+      // Real parent enter activates ring and acks; key clicks play; blur hides ring.
+      sendMsg({ __couchFocus: "enter", dir: "down" }, parentWin);
+      expect(parentPosted).toContainEqual({ __couchFocus: "entered" });
+      expect(ring.style.display).toBe("block");
+      sendMsg({ __couchFocus: "key", key: "Enter", dir: null }, parentWin);
+      expect(play.clicks).toBe(1);
+      sendMsg({ __couchFocus: "blur" }, parentWin);
+      expect(ring.style.display).toBe("none");
     });
   });
 });

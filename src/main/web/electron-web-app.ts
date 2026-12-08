@@ -245,10 +245,10 @@ export class ElectronWebApp implements YouTube {
       this.#onConsole(message);
     });
     wc.on("did-frame-finish-load", (_e, isMainFrame, frameProcessId, frameRoutingId) => {
-      // Preload scripts do not run in sandboxed subframes; inject Couch focus into child iframes (e.g. embedded video players).
-      if (isMainFrame || !this.#desc.focus) return;
+      // Preload scripts do not run in sandboxed subframes; inject Couch focus into http(s) child iframes (e.g. embedded video players).
+      if (this.#disposed || isMainFrame || !this.#desc.focus) return;
       const frame = webFrameMain?.fromId?.(frameProcessId, frameRoutingId);
-      if (!frame) return;
+      if (!frame || !/^https?:/i.test(frame.url ?? "")) return;
       const fn = pageFocusFunction(this.#desc.focus.selectors, this.#desc.focus.layout);
       void frame.executeJavaScript(`(${fn})()`).catch(() => {});
     });
