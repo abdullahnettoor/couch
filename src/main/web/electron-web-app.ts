@@ -605,23 +605,15 @@ export class ElectronWebApp implements YouTube {
   }
 
   /**
-   * Runs `script` in every frame of the page (`webFrameMain.framesInSubtree`, the main frame and its
-   * children, cross-origin included), each frame's answer (or undefined when it throws or has none).
-   * Falls back to the main frame alone when no frame tree is available.
+   * Runs `script` in the main frame and every `http(s):` child frame (`webFrameMain.framesInSubtree`,
+   * cross-origin included), bounded by `FRAME_SCRIPT_TIMEOUT_MS` per frame so a stalled or blank
+   * subframe can never wedge playback polling. Falls back to the main frame when no frame tree exists.
    */
-  async #runFrames(script: string): Promise<unknown[]> {
+  #runFrames(script: string): Promise<unknown[]> {
     const wc = this.#view.webContents;
     const main = wc.mainFrame;
-    const frames = main?.framesInSubtree ?? [];
-    if (!main || frames.length === 0) {
-      try {
-        return [await wc.executeJavaScript(script)];
-      } catch {
-        return [undefined];
-      }
-    }
-    return Promise.all(
-      frames.map((frame) => frame.executeJavaScript(script).catch(() => undefined)),
+    return runInFrames(main, main?.framesInSubtree ?? [], script, () =>
+      wc.executeJavaScript(script),
     );
   }
 
@@ -733,6 +725,54 @@ export class ElectronWebApp implements YouTube {
 }
 
 const AUTO_ATTACH = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
+
+/** Per-frame ceiling for `executeJavaScript` so a stalled/blank iframe can never wedge playback polling. */
+export const FRAME_SCRIPT_TIMEOUT_MS = 1_500;
+
+export interface FrameTarget {
+  url?: string;
+  executeJavaScript(script: string): Promise<unknown>;
+}
+
+/** Returns true for child frames that cannot hold a real player (blank, empty, or javascript: URLs). */
+function isInertFrameUrl(url: string | undefined): boolean {
+  if (url === undefined) return false;
+  return url === "" || /^about:blank(?:[?#]|$)/i.test(url) || /^javascript:/i.test(url);
+}
+
+/**
+ * Runs `script` in `main` and every non-inert child frame, each bounded by `timeoutMs`. A
+ * synchronously throwing, rejecting, or hanging subframe resolves to `undefined` without blocking
+ * healthy sibling frames or leaking timers.
+ */
+export function runInFrames(
+  main: FrameTarget | null | undefined,
+  frames: readonly FrameTarget[],
+  script: string,
+  fallback: () => Promise<unknown>,
+  timeoutMs = FRAME_SCRIPT_TIMEOUT_MS,
+): Promise<unknown[]> {
+  const runBounded = (exec: () => Promise<unknown>): Promise<unknown> => {
+    let raw: Promise<unknown>;
+    try {
+      raw = exec();
+    } catch {
+      return Promise.resolve(undefined);
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+      raw.catch(() => undefined),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), timeoutMs);
+      }),
+    ]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
+  };
+  if (!main || frames.length === 0) return runBounded(fallback).then((r) => [r]);
+  const targets = frames.filter((f) => f === main || !isInertFrameUrl(f.url));
+  return Promise.all(targets.map((frame) => runBounded(() => frame.executeJavaScript(script))));
+}
 
 /** Makes navigator.userAgent / userAgentData match the App's identity, in the page and its iframes. */
 async function applyIdentity(wc: Electron.WebContents, identity: WebIdentity): Promise<void> {

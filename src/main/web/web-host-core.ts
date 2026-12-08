@@ -358,13 +358,32 @@ export class WebHostCore {
       });
   }
 
+  /** Bounds a probe-time `engine.run` call so a stalled main frame can never wedge `#probing`. */
+  #runProbe(script: string): Promise<unknown> {
+    let raw: Promise<unknown>;
+    try {
+      raw = this.#engine.run(script);
+    } catch {
+      return Promise.resolve(undefined);
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+      raw.catch(() => undefined),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), 1_500);
+      }),
+    ]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
+  }
+
   /**
    * Runs `probe` in the main frame; when it finds no video there, probes each child `<iframe>`
    * (cross-origin included) via `engine.runFrames`, picking the frame's best. `probe` in the child
    * carries no adapter and no outer-page fallback, so a plain `<video>` player iframe is enough.
    */
   async #probeAcrossFrames(probe: string, childProbe: string): Promise<unknown> {
-    const main = await this.#engine.run(probe).catch(() => undefined);
+    const main = await this.#runProbe(probe);
     if (main) return main;
     if (!this.#engine.runFrames) return undefined;
     // Probe every child <iframe> (cross-origin included); main already said no. Keep outer-page title/artwork from the main frame.
@@ -376,7 +395,7 @@ export class WebHostCore {
 
   /** The outer page's `navigator.mediaSession` + `h1`/`og:title`/`<title>`/`og:image`, for a video inside a child frame. */
   async #outerPage(): Promise<{ title?: string; artwork?: string }> {
-    const answer = (await this.#engine.run(OUTER_PAGE_SCRIPT).catch(() => ({}))) as
+    const answer = (await this.#runProbe(OUTER_PAGE_SCRIPT)) as
       | { title?: string; artwork?: string }
       | undefined;
     return answer ?? {};
