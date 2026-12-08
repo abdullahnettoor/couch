@@ -66,11 +66,12 @@ describe("deterministic add-time site probe", () => {
   });
 
   test("probed site config is persisted on add and drives the app", async () => {
+    const iconUri = "data:image/png;base64,iVBORw0KGgo=";
     const probe = new FakeSiteProbe();
     probe.result = {
       title: "NetMirror — Watch",
       name: "NetMirror",
-      icon: "https://net11.cc/icon-192.png",
+      icon: iconUri,
       searchUrlFor: "https://net11.cc/search?q=%s",
       textSize: 1440,
       hideScrollbars: false,
@@ -83,7 +84,7 @@ describe("deterministic add-time site probe", () => {
     const created = dynamicApps.created[0]!;
     expect(created.label).toBe("NetMirror"); // manifest name wins over hostname
     const site = created.site!;
-    expect(site.icon).toBe("https://net11.cc/icon-192.png");
+    expect(site.icon).toBe(iconUri);
     expect(site.searchUrlFor).toBe("https://net11.cc/search?q=%s");
     expect(site.textSize).toBe(1440);
     expect(site.hideScrollbars).toBe(false);
@@ -99,7 +100,7 @@ describe("deterministic add-time site probe", () => {
     // the probed name + icon reach the catalog tile
     const tile = appsListed().find((a) => a.id === created.id)!;
     expect(tile.label).toBe("NetMirror");
-    expect(tile.icon).toContain("net11.cc"); // probed icon
+    expect(tile.icon).toContain(iconUri); // probed icon
   });
 
   test("a probed page title names the app when no manifest name; hostname + coloured badge when nothing is known", async () => {

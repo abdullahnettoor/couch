@@ -188,6 +188,19 @@ describe("the Quick settings page", () => {
     expect(sent).toEqual([{ command: "quickPick", args: { item: id } }]);
   });
 
+  test("renders the Re-scan row when present and sends quickPick for it on click", () => {
+    const { onQuick, drawer, listeners, sent } = load();
+    onQuick({
+      ...payload,
+      items: [...payload.items, { id: "rescan", r: 4, c: 0, label: "Re-scan" }],
+      focusedId: "rescan",
+    });
+    expect(drawer.innerHTML).toContain('data-id="rescan"');
+    expect(drawer.innerHTML).toContain("Re-scan");
+    listeners.click!({ target: { closest: () => ({ getAttribute: () => "rescan" }) } });
+    expect(sent).toEqual([{ command: "quickPick", args: { item: "rescan" } }]);
+  });
+
   test("reports the slide start only when it applies the transform, once per direction", () => {
     const { onQuick, drawer, slides: sent, frame } = load();
     onQuick(undefined);

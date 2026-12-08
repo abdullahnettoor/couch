@@ -54,12 +54,8 @@ export function render(payload: ScreenPayload): void {
             value: rowValue(item.id, payload),
           }),
         );
-  if (view === "settingsApps") {
-    if (payload.screenTyping === "appUrl") {
-      const row = rows.find((node) => (node as HTMLElement).dataset.id === "add-app");
-      row?.querySelector(".v")?.replaceChildren(typingSlot());
-    }
-  }
+  const addAppPopup =
+    view === "settingsApps" && (payload.screenTyping === "appUrl" || Boolean(payload.addingApp));
 
   splitPage(
     { icon: "gear" },
@@ -80,8 +76,54 @@ export function render(payload: ScreenPayload): void {
           ]
         : []),
     ],
-    { to: "settings", covered: !!menu },
+    { to: "settings", covered: !!menu || addAppPopup },
   );
+  if (addAppPopup) {
+    const backdrop = el("div", "add-app-overlay");
+    const dialog = el("div", "add-app-dialog glass");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    if (payload.addingApp) {
+      dialog.setAttribute("aria-label", "Scanning site");
+      const bar = el("div", "add-app-progress");
+      bar.append(el("div", "add-app-progress-bar"));
+      dialog.append(
+        el("h2", "", "Scanning site…"),
+        el("p", "add-app-url", payload.addingApp.url),
+        bar,
+        el("p", "add-app-hint", "Checking title, icon, and layout"),
+      );
+    } else {
+      dialog.setAttribute("aria-label", "Add app");
+      const field = el("div", "add-app-field");
+      field.append(typingSlot());
+      const cancel = el("button", "g-pill", "Cancel") as HTMLButtonElement;
+      cancel.type = "button";
+      cancel.addEventListener("click", (event) => {
+        event.stopPropagation();
+        window.couch.send({ command: "typeCancel" });
+      });
+      const submit = el("button", "g-pill focused", "Scan & Add") as HTMLButtonElement;
+      submit.type = "button";
+      submit.addEventListener("click", (event) => {
+        event.stopPropagation();
+        window.couch.send({ command: "typeSubmit" });
+      });
+      const actions = el("div", "add-app-actions");
+      actions.append(cancel, submit);
+      backdrop.addEventListener("click", (event) => {
+        if (event.target === backdrop) window.couch.send({ command: "typeCancel" });
+      });
+      dialog.append(
+        el("h2", "", "Add app"),
+        el("p", "add-app-hint", "Enter a website address to scan and add to Couch."),
+        field,
+        actions,
+      );
+    }
+    backdrop.append(dialog);
+    root.append(backdrop);
+  }
   if (menu) {
     const box = el("div", "g-menu");
     box.append(

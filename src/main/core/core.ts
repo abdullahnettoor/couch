@@ -297,6 +297,8 @@ export class Core {
   #addedApps = new Set<string>();
   /** Which Added Web App is being renamed while a `appName` typing session runs. */
   #appNameTarget: string | undefined;
+  /** Settings → Apps: URL currently being Quick-scanned in the Add app popup. */
+  #addingApp: { url: string } | undefined;
   /** Who sent the command being handled. */
   #source: Source = "screen";
   #capturing: AppTyping | undefined;
@@ -708,7 +710,25 @@ export class Core {
       app.setTextSize?.(this.#textSize.of(app.id));
     }
     // Added Web Apps are restored from persisted config; their own Chromium partitions are kept.
-    for (const record of readAddedWebApps(ports.store)) this.#registerAddedApp(record);
+    for (const record of readAddedWebApps(ports.store)) {
+      this.#registerAddedApp(record);
+      if (record.site?.icon && /^https?:\/\//i.test(record.site.icon))
+        void this.#upgradeAddedAppIcon(record.id, record.site.icon);
+    }
+  }
+
+  /** Opportunistically inline a legacy remote icon URL as a `data:image/...` URI so CSP allows it. */
+  async #upgradeAddedAppIcon(id: string, iconUrl: string): Promise<void> {
+    if (!this.#siteProbe.fetchIcon) return;
+    const dataUri = await this.#siteProbe.fetchIcon(iconUrl).catch(() => undefined);
+    if (!dataUri) return;
+    const store = this.#ports.store;
+    const apps = readAddedWebApps(store);
+    const record = apps.find((a) => a.id === id);
+    if (!record || record.site?.icon !== iconUrl) return;
+    record.site = { ...record.site, icon: dataUri };
+    writeAddedWebApps(store, apps);
+    this.#emit();
   }
 
   /** Constructs (or restores) an Added Web App and registers it like any built-in. */
@@ -1133,6 +1153,7 @@ export class Core {
       ...(this.#state.typingBy === "screen" && this.#typingFor
         ? { screenTyping: this.#typingFor }
         : {}),
+      ...(this.#addingApp ? { addingApp: this.#addingApp } : {}),
       state: { ...structuredClone(this.#state), controls: this.#player.mode },
       viewKey: this.viewKey,
       grid,
@@ -1730,7 +1751,10 @@ export class Core {
         const target = this.#appNameTarget;
         this.#endTyping();
         if (purpose === "appUrl") {
-          if (text) void this.addAddedWebApp(text);
+          if (text) {
+            if (normalizeAddedWebAppUrl(text)) void this.addAddedWebApp(text);
+            else this.#toast("Enter a valid website address");
+          }
         } else if (target) {
           this.renameAddedWebApp(target, text);
         }
@@ -2066,7 +2090,14 @@ export class Core {
     const id = addedAppId(url, [...this.#apps.keys(), ...apps.map((a) => a.id)]);
 
     // Single-load deterministic local probe; it never rejects and never blocks saving.
-    const probe = await this.#siteProbe.probe(url).catch((): SiteProbeResult => ({}));
+    this.#addingApp = { url };
+    this.#emit();
+    let probe: SiteProbeResult;
+    try {
+      probe = await this.#siteProbe.probe(url).catch((): SiteProbeResult => ({}));
+    } finally {
+      this.#addingApp = undefined;
+    }
 
     // Settled home address after loading replaces what was typed (e.g. a redirect to a verify/mirror host).
     const homeUrl = (probe.homeUrl && normalizeAddedWebAppUrl(probe.homeUrl)) || url;
@@ -2097,6 +2128,8 @@ export class Core {
         [() => this.#app.open(record.id), () => {}],
         { body: "This site needs you to verify or sign in on the Screen.", phone: true },
       );
+    } else {
+      this.#toast(`Added ${record.label}`);
     }
     this.#emit();
     return record;
@@ -2121,7 +2154,10 @@ export class Core {
     const scanUrl = (live && normalizeAddedWebAppUrl(live)) || record.url;
     const probe = await this.#siteProbe.probe(scanUrl).catch((): SiteProbeResult => ({}));
     // Never clobber persisted config (search, focus, text size, icon, home URL) on a failed or gated scan.
-    if (probe.failed || probe.gated) return false;
+    if (probe.failed || probe.gated) {
+      this.#toast(`Couldn't scan ${record.label}`);
+      return false;
+    }
 
     // Settled home origin after scanning replaces what was there.
     const homeUrl = (probe.homeUrl && normalizeAddedWebAppUrl(probe.homeUrl)) || record.url;
@@ -2151,6 +2187,7 @@ export class Core {
     writeAddedWebApps(store, apps);
     (app as { label: string }).label = record.label;
     this.#dynamicApps.applyAddedApp?.(record); // in place; never restarts or reloads
+    this.#toast(`Scanned ${record.label}`);
     this.#emit();
     return true;
   }

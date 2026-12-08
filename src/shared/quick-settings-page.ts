@@ -23,6 +23,7 @@ const ICONS = JSON.stringify({
   speaker: ICON_PATHS.speaker,
   speakerMute: ICON_PATHS.speakerMute,
   monitorSlash: ICON_PATHS.monitorSlash,
+  restart: ICON_PATHS.restart,
   gear: ICON_PATHS.gear,
 });
 
@@ -97,11 +98,12 @@ export function quickSettingsPage({ glass = false }: { glass?: boolean } = {}): 
     var html = "<h1>Quick settings</h1><h2>Sound output</h2>";
     q.items.forEach(function (i) { if (i.id.indexOf("out:") === 0) html += outputRow(q, i); });
     (q.notes || []).forEach(function (t) { html += '<div class="row note">' + esc(t) + "</div>"; });
-    var vol = byId(q, "vol"), picture = byId(q, "picture"), settings = byId(q, "settings");
+    var vol = byId(q, "vol"), picture = byId(q, "picture"), rescan = byId(q, "rescan"), settings = byId(q, "settings");
     if (vol) html += "<h2>Volume</h2>" + volumeRow(q, vol);
     var textsize = byId(q, "textsize");
     if (textsize) html += textSizeRow(q, textsize);
     if (picture) html += actionRow(q, picture, "monitorSlash");
+    if (rescan) html += actionRow(q, rescan, "restart");
     if (settings) html += '<div class="end">' + actionRow(q, settings, "gear") + "</div>";
     drawer.innerHTML = html;
   }

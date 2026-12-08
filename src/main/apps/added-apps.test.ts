@@ -309,12 +309,21 @@ describe("probed site config (Ticket #89)", () => {
     const hostnameBadge = addedAppEntry({ ...record, label: "Whatever" }).icon;
     expect(hostnameBadge).toBe(base.icon); // badge keyed by hostname, not label
 
+    const dataUri = "data:image/png;base64,iVBORw0KGgo=";
     const probedIcon = addedAppEntry({
+      ...record,
+      site: { icon: dataUri },
+    }).icon;
+    expect(probedIcon).toContain(dataUri);
+    expect(probedIcon).toContain("<image");
+
+    // remote https:// URLs are blocked by renderer CSP; fall back cleanly to the badge
+    const remoteIcon = addedAppEntry({
       ...record,
       site: { icon: "https://x.example/icon.png" },
     }).icon;
-    expect(probedIcon).toContain("https://x.example/icon.png");
-    expect(probedIcon).toContain("<image");
+    expect(remoteIcon).toBe(base.icon);
+    expect(remoteIcon).not.toContain("<image");
 
     // a stable colour per hostname
     expect(addedAppEntry(record).icon).toBe(base.icon);

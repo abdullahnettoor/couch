@@ -50,7 +50,7 @@ describe("Settings → Apps", () => {
     expect(all[2]!.querySelector(".g-switch")).toBeNull();
   });
 
-  test("Add app mounts the on-screen URL input instead of showing an empty row", () => {
+  test("Add app opens a modal popup with the URL input and Scan & Add / Cancel actions", () => {
     draw(
       payload("add-app", {
         grid: [
@@ -62,8 +62,31 @@ describe("Settings → Apps", () => {
         screenTyping: "appUrl",
       }),
     );
+    const dialog = document.querySelector<HTMLElement>(".add-app-dialog");
+    expect(dialog).not.toBeNull();
+    expect(dialog!.querySelector(".typing-slot")).not.toBeNull();
     const add = rows().find((r) => r.dataset.id === "add-app")!;
-    expect(add.querySelector(".typing-slot")).not.toBeNull();
+    expect(add.querySelector(".typing-slot")).toBeNull();
+    const buttons = [...dialog!.querySelectorAll<HTMLButtonElement>("button")];
+    expect(buttons.map((b) => b.textContent)).toEqual(["Cancel", "Scan & Add"]);
+    buttons[1]!.click();
+    buttons[0]!.click();
+    const send = (window as unknown as { couch: { send: ReturnType<typeof vi.fn> } }).couch.send;
+    expect(send).toHaveBeenNthCalledWith(1, { command: "typeSubmit" });
+    expect(send).toHaveBeenNthCalledWith(2, { command: "typeCancel" });
+  });
+
+  test("Add app popup shows the Quick scan progress state while probing", () => {
+    draw(
+      payload("add-app", {
+        addingApp: { url: "https://7movies.example/" },
+      }),
+    );
+    const dialog = document.querySelector<HTMLElement>(".add-app-dialog");
+    expect(dialog).not.toBeNull();
+    expect(dialog!.textContent).toContain("Scanning site");
+    expect(dialog!.textContent).toContain("https://7movies.example/");
+    expect(dialog!.querySelector(".add-app-progress-bar")).not.toBeNull();
   });
 
   test("the row shows focus when the core focuses it", () => {

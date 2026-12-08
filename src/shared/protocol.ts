@@ -493,6 +493,8 @@ export interface ScreenPayload {
   show?: ShowPagePayload;
   /** The Screen's own keyboard is typing for this purpose (never the text itself). */
   screenTyping?: "librarySearch" | "tmdbKey" | "search" | "appUrl" | "appName";
+  /** Settings → Apps: a site Quick scan is running in the Add app popup. */
+  addingApp?: { url: string };
   /** Present on the Library search. */
   search?: LibrarySearchPayload;
   /** Present on the Fix match list. */

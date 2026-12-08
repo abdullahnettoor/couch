@@ -115,12 +115,14 @@ export function backLink(
   return link;
 }
 
-/** Something is drawn over the page, so the link under it must not take clicks: a confirmation, Quick settings, the Apps menu, Picture off. */
+/** Something is drawn over the page, so the link under it must not take clicks: a confirmation, Quick settings, the Apps menu, Add app popup, Picture off. */
 export function overlayOpen(payload: ScreenPayload): boolean {
   return (
     payload.state.confirm !== undefined ||
     payload.quick !== undefined ||
     payload.appMenu !== undefined ||
+    payload.screenTyping === "appUrl" ||
+    payload.addingApp !== undefined ||
     payload.state.pictureOff
   );
 }
