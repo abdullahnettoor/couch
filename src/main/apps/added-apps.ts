@@ -273,10 +273,10 @@ export function addedAppEntry(record: AddedWebAppRecord): AppEntry {
   };
 }
 
-/** Icon: probed icon URL embedded in SVG, else a hostname + coloured badge. */
+/** Icon: probed inlined `data:image/...` URI embedded in SVG, else a hostname + coloured badge. */
 export function addedAppIcon(record: AddedWebAppRecord): string {
   const icon = record.site?.icon;
-  if (icon && /^(https?:|data:)/i.test(icon)) return svgImageIcon(icon);
+  if (icon && /^data:image\//i.test(icon)) return svgImageIcon(icon);
   const host = hostLabel(record.url) || record.label;
   return addedAppBadge(host, host);
 }

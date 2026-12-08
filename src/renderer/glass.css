@@ -1743,6 +1743,101 @@ body:has(.ls-page) .toast:not(.notice) {
   text-align: right;
 }
 
+/* ---- Add app modal popup (Settings → Apps) ---- */
+.add-app-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--scrim);
+}
+.add-app-dialog {
+  box-sizing: border-box;
+  width: calc(880 * var(--u));
+  padding: calc(44 * var(--u)) calc(48 * var(--u));
+  border-radius: var(--radius-panel);
+  background: var(--menu-bg);
+  backdrop-filter: var(--blur-popover);
+  box-shadow: var(--shadow-menu);
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  gap: calc(20 * var(--u));
+}
+.add-app-dialog h2 {
+  margin: 0;
+  font-size: var(--type-heading);
+  font-weight: var(--weight-bold);
+  color: var(--text-primary);
+}
+.add-app-hint,
+.add-app-url {
+  margin: 0;
+  font-size: var(--type-subhead);
+  color: var(--text-secondary);
+}
+.add-app-url {
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.add-app-field {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: var(--row-height);
+  padding: 0 calc(28 * var(--u));
+  border-radius: var(--radius-row);
+  background: var(--button-fill);
+  box-shadow: var(--shadow-glass-edge);
+  color: var(--text-primary);
+  font-size: var(--row-font);
+  font-weight: var(--weight-medium);
+}
+.add-app-field .typing-input {
+  color: var(--text-primary);
+  text-align: left;
+}
+.add-app-field .typing-input::placeholder {
+  color: var(--text-secondary);
+}
+.add-app-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: calc(16 * var(--u));
+  margin-top: calc(8 * var(--u));
+}
+.add-app-submit {
+  background: var(--focus-bg);
+  color: var(--focus-fg);
+}
+.add-app-progress {
+  position: relative;
+  height: calc(10 * var(--u));
+  border-radius: var(--radius-track);
+  background: var(--button-fill);
+  overflow: hidden;
+}
+.add-app-progress-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 38%;
+  border-radius: inherit;
+  background: var(--focus-bg);
+  animation: add-app-scan var(--duration-base) var(--ease-glass) infinite alternate;
+}
+@keyframes add-app-scan {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(165%);
+  }
+}
+
 /* Settings → Home: the real Home stays mounted; this glass panel sits over its lower half. */
 .wp-panel {
   position: fixed;

@@ -3,8 +3,14 @@ import { describe, expect, test, vi } from "vite-plus/test";
 
 vi.mock("electron", () => ({ BrowserWindow: class {} }));
 
-const { PROBE_SCRIPT, PROBE_TIMEOUT_MS, detectGated, readSiteProbeResult } =
-  await import("./electron-site-probe.ts");
+const {
+  PROBE_SCRIPT,
+  PROBE_TIMEOUT_MS,
+  detectGated,
+  readSiteProbeResult,
+  iconToDataUri,
+  fetchIconDataUri,
+} = await import("./electron-site-probe.ts");
 
 describe("PROBE_SCRIPT", () => {
   test("is valid JavaScript, single-load, deterministic (no LLM/API key, no network beyond the site's own manifest)", () => {
@@ -103,5 +109,100 @@ describe("readSiteProbeResult", () => {
     );
     expect(gated.homeUrl).toBe("https://net11.cc/verify2");
     expect(gated.gated).toBe(true);
+  });
+});
+
+describe("iconToDataUri & fetchIconDataUri", () => {
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const icoBytes = new Uint8Array([0x00, 0x00, 0x01, 0x00, 0x01, 0x00]);
+  const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  const htmlBytes = new TextEncoder().encode("<!doctype html><html><body>404</body></html>");
+
+  test("sniffs PNG, ICO, and SVG magic bytes into data:image/... URIs and rejects non-image/empty/oversized bytes", () => {
+    expect(iconToDataUri(pngBytes)).toMatch(/^data:image\/png;base64,/);
+    expect(iconToDataUri(icoBytes)).toMatch(/^data:image\/x-icon;base64,/);
+    expect(iconToDataUri(svgBytes)).toMatch(/^data:image\/svg\+xml;base64,/);
+    expect(iconToDataUri(htmlBytes)).toBeUndefined();
+    expect(iconToDataUri(new Uint8Array())).toBeUndefined();
+    expect(iconToDataUri(new Uint8Array(300 * 1024))).toBeUndefined();
+  });
+
+  test("fetchIconDataUri validates data: URIs (magic bytes + 256 KB cap) and rejects spoofed MIME headers", async () => {
+    const fakeDataUri = `data:image/png;base64,${Buffer.from(htmlBytes).toString("base64")}`;
+    const validDataUri = `data:image/png;base64,${Buffer.from(pngBytes).toString("base64")}`;
+    const multilineSvg =
+      'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg">\n<rect width="10" height="10"/>\n</svg>';
+    const spoofedFetcher = async (): Promise<Response> =>
+      new Response(htmlBytes, { status: 200, headers: { "content-type": "image/png" } });
+    expect(
+      await fetchIconDataUri([fakeDataUri, "https://x.example/spoof.png"], spoofedFetcher),
+    ).toBeUndefined();
+    expect(await fetchIconDataUri([fakeDataUri, validDataUri], spoofedFetcher)).toBe(validDataUri);
+    expect(await fetchIconDataUri([multilineSvg], spoofedFetcher)).toMatch(
+      /^data:image\/svg\+xml;base64,/,
+    );
+  });
+
+  test("fetchIconDataUri respects the overall deadline and stops when expired", async () => {
+    const seen: string[] = [];
+    const fetcher = async (url: string): Promise<Response> => {
+      seen.push(url);
+      return new Response(pngBytes, { status: 200 });
+    };
+    const uri = await fetchIconDataUri(
+      ["https://x.example/a.png", "https://x.example/b.png"],
+      fetcher,
+      Date.now() - 10,
+    );
+    expect(uri).toBeUndefined();
+    expect(seen).toEqual([]);
+  });
+
+  test("fetchIconDataUri rejects oversized Content-Length and aborts oversized streams without buffering", async () => {
+    let pulled = 0;
+    const hugeStream = () =>
+      new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pulled++;
+            controller.enqueue(new Uint8Array(64 * 1024));
+          },
+        },
+        { highWaterMark: 0 },
+      );
+    const fetcher = async (url: string): Promise<Response> => {
+      if (url.endsWith("declared.png")) {
+        return new Response(hugeStream(), {
+          status: 200,
+          headers: { "content-length": String(512 * 1024) },
+        });
+      }
+      return new Response(hugeStream(), { status: 200 });
+    };
+    expect(await fetchIconDataUri(["https://x.example/declared.png"], fetcher)).toBeUndefined();
+    expect(pulled).toBe(0);
+    expect(await fetchIconDataUri(["https://x.example/streamed.png"], fetcher)).toBeUndefined();
+    expect(pulled).toBeLessThanOrEqual(6);
+  });
+
+  test("fetchIconDataUri falls through 404/HTML candidates to the next valid image", async () => {
+    const seen: string[] = [];
+    const fetcher = async (url: string): Promise<Response> => {
+      seen.push(url);
+      if (url.endsWith("missing.png")) return new Response("nope", { status: 404 });
+      if (url.endsWith("page.html"))
+        return new Response(htmlBytes, { status: 200, headers: { "content-type": "text/html" } });
+      return new Response(pngBytes, { status: 200, headers: { "content-type": "image/png" } });
+    };
+    const uri = await fetchIconDataUri(
+      ["https://x.example/missing.png", "https://x.example/page.html", "https://x.example/ok.png"],
+      fetcher,
+    );
+    expect(seen).toEqual([
+      "https://x.example/missing.png",
+      "https://x.example/page.html",
+      "https://x.example/ok.png",
+    ]);
+    expect(uri).toMatch(/^data:image\/png;base64,/);
   });
 });

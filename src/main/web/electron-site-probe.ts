@@ -39,16 +39,33 @@ export const PROBE_SCRIPT = `(async function () {
       } catch (e) { return 0; }
     }
 
-    // icon: apple-touch-icon > manifest icon > <link rel=icon> > /favicon.ico
-    var iconHref =
-      attr('link[rel~="apple-touch-icon"]') ||
-      out.manifestIcon ||
-      attr('link[rel~="icon"]') ||
-      attr('link[rel="shortcut icon"]');
-    if (!iconHref) {
-      try { iconHref = new URL("/favicon.ico", location.href).toString(); } catch (e) {}
+    // icon candidates in priority order: apple-touch-icon > manifest icon > <link rel=icon> > /favicon.ico
+    var candidates = [];
+    function addIcon(href) {
+      if (!href) return;
+      try {
+        var abs = new URL(href, location.href).toString();
+        if (candidates.indexOf(abs) === -1) candidates.push(abs);
+      } catch (e) {}
     }
-    if (iconHref) { try { out.icon = new URL(iconHref, location.href).toString(); } catch (e) { out.icon = iconHref; } }
+    function addLinks(selector, max) {
+      var links = Array.prototype.slice.call(document.querySelectorAll(selector));
+      links.sort(function (a, b) { return iconSize({ sizes: b.getAttribute("sizes") }) - iconSize({ sizes: a.getAttribute("sizes") }); });
+      var added = 0;
+      for (var k = 0; k < links.length && added < max; k++) {
+        var before = candidates.length;
+        addIcon(links[k].href || links[k].getAttribute("href"));
+        if (candidates.length > before) added++;
+      }
+    }
+    addLinks('link[rel~="apple-touch-icon"]', 2);
+    addIcon(out.manifestIcon);
+    addLinks('link[rel~="icon"], link[rel="shortcut icon"]', 2);
+    addIcon("/favicon.ico");
+    if (candidates.length) {
+      out.icons = candidates.slice(0, 6);
+      out.icon = candidates[0];
+    }
 
     // search input / URL detection -> searchUrlFor template
     try {
@@ -252,12 +269,187 @@ function absolutize(url: string, base: string): string {
   }
 }
 
+const MAX_ICON_BYTES = 256 * 1024;
+const ICON_FETCH_TIMEOUT_MS = 3000;
+
+/** Sniff an image MIME type strictly from magic bytes (never trusts Content-Type alone). */
+function sniffImageMime(bytes: Uint8Array): string | undefined {
+  if (bytes.length < 4) return undefined;
+  // PNG: 89 50 4E 47
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47)
+    return "image/png";
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  // GIF: 47 49 46 38
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38)
+    return "image/gif";
+  // WebP: RIFF....WEBP
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  )
+    return "image/webp";
+  // AVIF: ....ftypavif / ....ftypavis
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70 &&
+    bytes[8] === 0x61 &&
+    bytes[9] === 0x76 &&
+    bytes[10] === 0x69 &&
+    (bytes[11] === 0x66 || bytes[11] === 0x73)
+  )
+    return "image/avif";
+  // ICO: 00 00 01 00
+  if (bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01 && bytes[3] === 0x00)
+    return "image/x-icon";
+  // SVG text
+  const head = Buffer.from(bytes.subarray(0, 256)).toString("utf8").trimStart();
+  if (/^(<\?xml[^>]*>\s*)?<svg[\s>]/i.test(head)) return "image/svg+xml";
+  return undefined;
+}
+
+/** Decode a `data:image/...` URI into raw bytes for size and magic-byte validation. */
+function decodeDataImageUri(uri: string): Uint8Array | undefined {
+  const m = /^data:image\/[a-z0-9.+-]+(;[^,]*)?,(.*)$/is.exec(uri);
+  if (!m) return undefined;
+  const params = m[1] ?? "";
+  const body = m[2] ?? "";
+  if (body.length > MAX_ICON_BYTES * 2) return undefined;
+  try {
+    if (/;base64$/i.test(params)) return new Uint8Array(Buffer.from(body, "base64"));
+    return new Uint8Array(Buffer.from(decodeURIComponent(body), "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Real probe (Ticket #89): a hidden, throwaway Chromium view, one load, ~8–10 s timeout, no LLM /
- * API key, no persisted session. Never rejects; a failure is `{ failed: true }`.
+ * Validates fetched icon bytes (size ≤ 256 KB + magic-byte signature) and encodes them as a
+ * `data:image/...;base64,...` URI so the renderer's CSP (`img-src 'self' file: data:`) can display
+ * the site's favicon/logo offline and without external network requests.
+ */
+export function iconToDataUri(bytes: Uint8Array): string | undefined {
+  if (!bytes.length || bytes.length > MAX_ICON_BYTES) return undefined;
+  const mime = sniffImageMime(bytes);
+  if (!mime) return undefined;
+  return `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`;
+}
+
+/** Reads at most `maxBytes` from a Response without buffering oversized bodies in memory. */
+async function readBoundedBytes(resp: Response, maxBytes: number): Promise<Uint8Array | undefined> {
+  const lengthHeader = resp.headers.get("content-length");
+  if (lengthHeader !== null) {
+    const declared = Number(lengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      try {
+        await resp.body?.cancel();
+      } catch {
+        /* best effort */
+      }
+      return undefined;
+    }
+  }
+  if (!resp.body) {
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    return buf.length <= maxBytes ? buf : undefined;
+  }
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/**
+ * Tries candidate icon URLs in order within `deadlineMs` (epoch ms, default `Date.now() + 3000`)
+ * and returns the first valid `data:image/...` URI. Never throws.
+ */
+export async function fetchIconDataUri(
+  urls: string[],
+  fetcher: (url: string, init?: RequestInit) => Promise<Response>,
+  deadlineMs: number = Date.now() + ICON_FETCH_TIMEOUT_MS,
+): Promise<string | undefined> {
+  for (const url of urls) {
+    if (!url) continue;
+    if (/^data:image\//i.test(url)) {
+      const decoded = decodeDataImageUri(url);
+      const validated = decoded ? iconToDataUri(decoded) : undefined;
+      if (validated) return validated;
+      continue;
+    }
+    if (!/^https?:\/\//i.test(url)) continue;
+    const remaining = deadlineMs - Date.now();
+    if (remaining <= 0) break;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), Math.min(ICON_FETCH_TIMEOUT_MS, remaining));
+    try {
+      const resp = await fetcher(url, { signal: ctrl.signal, redirect: "follow" });
+      if (!resp.ok) continue;
+      const buf = await readBoundedBytes(resp, MAX_ICON_BYTES);
+      const uri = buf ? iconToDataUri(buf) : undefined;
+      if (uri) return uri;
+    } catch {
+      /* try next candidate */
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return undefined;
+}
+
+function collectIconCandidates(raw: unknown, fallbackIcon?: string): string[] {
+  const list: string[] = [];
+  const add = (value: unknown) => {
+    if (typeof value === "string" && value.trim() && !list.includes(value.trim()))
+      list.push(value.trim());
+  };
+  if (raw && typeof raw === "object") {
+    const r = raw as Record<string, unknown>;
+    if (Array.isArray(r.icons)) for (const u of r.icons) add(u);
+    add(r.icon);
+    add(r.manifestIcon);
+  }
+  add(fallbackIcon);
+  return list;
+}
+
+/**
+ * Real probe (Ticket #89): a hidden, throwaway Chromium view, one load, ~8–10 s total timeout, no
+ * LLM / API key, no persisted session. Never rejects; a failure is `{ failed: true }`.
  */
 export class ElectronSiteProbe implements SiteProbe {
   async probe(url: string): Promise<SiteProbeResult> {
+    const deadline = Date.now() + PROBE_TIMEOUT_MS;
     let win: BrowserWindow | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -289,7 +481,7 @@ export class ElectronSiteProbe implements SiteProbe {
         wc.once("render-process-gone", done);
       });
       const timeout = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, PROBE_TIMEOUT_MS);
+        timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
       });
 
       await Promise.race([
@@ -304,9 +496,35 @@ export class ElectronSiteProbe implements SiteProbe {
         timeout,
       ]);
 
-      const raw = await wc.executeJavaScript(PROBE_SCRIPT).catch(() => undefined);
+      const scriptRemaining = deadline - Date.now();
+      let scriptTimer: ReturnType<typeof setTimeout> | undefined;
+      const raw =
+        scriptRemaining > 0
+          ? await Promise.race([
+              wc.executeJavaScript(PROBE_SCRIPT).catch(() => undefined),
+              new Promise<undefined>((resolve) => {
+                scriptTimer = setTimeout(() => resolve(undefined), scriptRemaining);
+              }),
+            ]).finally(() => {
+              if (scriptTimer) clearTimeout(scriptTimer);
+            })
+          : undefined;
+      if (raw === undefined) return { failed: true };
       const settledUrl = wc.getURL();
-      return readSiteProbeResult(raw, settledUrl);
+      const result = readSiteProbeResult(raw, settledUrl);
+      const candidates = collectIconCandidates(raw, result.icon).map((c) =>
+        absolutize(c, settledUrl),
+      );
+      if (candidates.length) {
+        const inlined = await fetchIconDataUri(
+          candidates,
+          (u, init) => wc.session.fetch(u, init),
+          deadline,
+        );
+        if (inlined) result.icon = inlined;
+        else delete result.icon;
+      }
+      return result;
     } catch {
       return { failed: true };
     } finally {

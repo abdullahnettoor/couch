@@ -66,11 +66,12 @@ describe("deterministic add-time site probe", () => {
   });
 
   test("probed site config is persisted on add and drives the app", async () => {
+    const iconUri = "data:image/png;base64,iVBORw0KGgo=";
     const probe = new FakeSiteProbe();
     probe.result = {
       title: "NetMirror — Watch",
       name: "NetMirror",
-      icon: "https://net11.cc/icon-192.png",
+      icon: iconUri,
       searchUrlFor: "https://net11.cc/search?q=%s",
       textSize: 1440,
       hideScrollbars: false,
@@ -83,7 +84,7 @@ describe("deterministic add-time site probe", () => {
     const created = dynamicApps.created[0]!;
     expect(created.label).toBe("NetMirror"); // manifest name wins over hostname
     const site = created.site!;
-    expect(site.icon).toBe("https://net11.cc/icon-192.png");
+    expect(site.icon).toBe(iconUri);
     expect(site.searchUrlFor).toBe("https://net11.cc/search?q=%s");
     expect(site.textSize).toBe(1440);
     expect(site.hideScrollbars).toBe(false);
@@ -99,7 +100,7 @@ describe("deterministic add-time site probe", () => {
     // the probed name + icon reach the catalog tile
     const tile = appsListed().find((a) => a.id === created.id)!;
     expect(tile.label).toBe("NetMirror");
-    expect(tile.icon).toContain("net11.cc"); // probed icon
+    expect(tile.icon).toContain(iconUri); // probed icon
   });
 
   test("a probed page title names the app when no manifest name; hostname + coloured badge when nothing is known", async () => {
@@ -190,5 +191,36 @@ describe("settled home origin after loading", () => {
     await addApp(phone, "https://mirror.example.com/");
     const persisted = readAddedWebApps(store)[0]!;
     expect(new URL(persisted.url).origin).toBe("https://cdn-stream.example.org");
+  });
+
+  test("commands and concurrent add calls are blocked while Add app is probing", async () => {
+    let release!: () => void;
+    const probe = new FakeSiteProbe();
+    probe.probe = async (url: string) => {
+      probe.asked.push(url);
+      await new Promise<void>((r) => (release = r));
+      return { title: "Slow Site" };
+    };
+    const { phone } = await start(probe);
+    await addApp(phone, "https://slow.example/");
+
+    expect(h.screen.last.addingApp).toEqual({ url: "https://slow.example/" });
+    expect(h.screen.last.state.view).toBe("settingsApps");
+
+    // Back, OK, openApp and quickSettings do not leave the view or start a second probe while probing
+    phone.send("back");
+    phone.send("ok");
+    phone.send({ command: "openApp", args: { app: "youtube" } });
+    phone.send("quickSettings");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(h.screen.last.state.view).toBe("settingsApps");
+    expect(h.screen.last.quick).toBeUndefined();
+    expect(h.screen.last.addingApp).toEqual({ url: "https://slow.example/" });
+    expect(probe.asked).toEqual(["https://slow.example/"]);
+
+    release();
+    await phone.settle();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(h.screen.last.addingApp).toBeUndefined();
   });
 });

@@ -309,6 +309,7 @@ describe("Re-scan name policy", () => {
     expect(persisted.site?.icon).toBe("https://streaming.example.com/icon.png");
     expect(persisted.site?.searchUrlFor).toBe("https://streaming.example.com/search?q=%s");
     expect(persisted.site?.textSize).toBe(1440);
+    expect(h.screen.last.state.toast).toBe("Couldn't re-scan Streaming");
   });
 
   test("overwrites a fallback title when not manually renamed", async () => {
