@@ -710,25 +710,7 @@ export class Core {
       app.setTextSize?.(this.#textSize.of(app.id));
     }
     // Added Web Apps are restored from persisted config; their own Chromium partitions are kept.
-    for (const record of readAddedWebApps(ports.store)) {
-      this.#registerAddedApp(record);
-      if (record.site?.icon && /^https?:\/\//i.test(record.site.icon))
-        void this.#upgradeAddedAppIcon(record.id, record.site.icon);
-    }
-  }
-
-  /** Opportunistically inline a legacy remote icon URL as a `data:image/...` URI so CSP allows it. */
-  async #upgradeAddedAppIcon(id: string, iconUrl: string): Promise<void> {
-    if (!this.#siteProbe.fetchIcon) return;
-    const dataUri = await this.#siteProbe.fetchIcon(iconUrl).catch(() => undefined);
-    if (!dataUri) return;
-    const store = this.#ports.store;
-    const apps = readAddedWebApps(store);
-    const record = apps.find((a) => a.id === id);
-    if (!record || record.site?.icon !== iconUrl) return;
-    record.site = { ...record.site, icon: dataUri };
-    writeAddedWebApps(store, apps);
-    this.#emit();
+    for (const record of readAddedWebApps(ports.store)) this.#registerAddedApp(record);
   }
 
   /** Constructs (or restores) an Added Web App and registers it like any built-in. */
@@ -2155,7 +2137,7 @@ export class Core {
     const probe = await this.#siteProbe.probe(scanUrl).catch((): SiteProbeResult => ({}));
     // Never clobber persisted config (search, focus, text size, icon, home URL) on a failed or gated scan.
     if (probe.failed || probe.gated) {
-      this.#toast(`Couldn't scan ${record.label}`);
+      this.#toast(`Couldn't re-scan ${record.label}`);
       return false;
     }
 
@@ -2187,7 +2169,7 @@ export class Core {
     writeAddedWebApps(store, apps);
     (app as { label: string }).label = record.label;
     this.#dynamicApps.applyAddedApp?.(record); // in place; never restarts or reloads
-    this.#toast(`Scanned ${record.label}`);
+    this.#toast(`Re-scanned ${record.label}`);
     this.#emit();
     return true;
   }

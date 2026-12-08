@@ -118,13 +118,39 @@ describe("iconToDataUri & fetchIconDataUri", () => {
   const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
   const htmlBytes = new TextEncoder().encode("<!doctype html><html><body>404</body></html>");
 
-  test("sniffs PNG, ICO, and SVG bytes into data:image/... URIs and rejects HTML/empty/oversized", () => {
-    expect(iconToDataUri(pngBytes, "application/octet-stream")).toMatch(/^data:image\/png;base64,/);
+  test("sniffs PNG, ICO, and SVG magic bytes into data:image/... URIs and rejects non-image/empty/oversized bytes", () => {
+    expect(iconToDataUri(pngBytes)).toMatch(/^data:image\/png;base64,/);
     expect(iconToDataUri(icoBytes)).toMatch(/^data:image\/x-icon;base64,/);
-    expect(iconToDataUri(svgBytes, "text/plain")).toMatch(/^data:image\/svg\+xml;base64,/);
-    expect(iconToDataUri(htmlBytes, "text/html")).toBeUndefined();
+    expect(iconToDataUri(svgBytes)).toMatch(/^data:image\/svg\+xml;base64,/);
+    expect(iconToDataUri(htmlBytes)).toBeUndefined();
     expect(iconToDataUri(new Uint8Array())).toBeUndefined();
-    expect(iconToDataUri(new Uint8Array(300 * 1024), "image/png")).toBeUndefined();
+    expect(iconToDataUri(new Uint8Array(300 * 1024))).toBeUndefined();
+  });
+
+  test("fetchIconDataUri validates data: URIs (magic bytes + 256 KB cap) and rejects spoofed MIME headers", async () => {
+    const fakeDataUri = `data:image/png;base64,${Buffer.from(htmlBytes).toString("base64")}`;
+    const validDataUri = `data:image/png;base64,${Buffer.from(pngBytes).toString("base64")}`;
+    const spoofedFetcher = async (): Promise<Response> =>
+      new Response(htmlBytes, { status: 200, headers: { "content-type": "image/png" } });
+    expect(
+      await fetchIconDataUri([fakeDataUri, "https://x.example/spoof.png"], spoofedFetcher),
+    ).toBeUndefined();
+    expect(await fetchIconDataUri([fakeDataUri, validDataUri], spoofedFetcher)).toBe(validDataUri);
+  });
+
+  test("fetchIconDataUri respects the overall deadline and stops when expired", async () => {
+    const seen: string[] = [];
+    const fetcher = async (url: string): Promise<Response> => {
+      seen.push(url);
+      return new Response(pngBytes, { status: 200 });
+    };
+    const uri = await fetchIconDataUri(
+      ["https://x.example/a.png", "https://x.example/b.png"],
+      fetcher,
+      Date.now() - 10,
+    );
+    expect(uri).toBeUndefined();
+    expect(seen).toEqual([]);
   });
 
   test("fetchIconDataUri falls through 404/HTML candidates to the next valid image", async () => {

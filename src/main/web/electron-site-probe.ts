@@ -265,19 +265,8 @@ function absolutize(url: string, base: string): string {
 
 const MAX_ICON_BYTES = 256 * 1024;
 const ICON_FETCH_TIMEOUT_MS = 3000;
-const ALLOWED_IMAGE_MIME = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/jpg",
-  "image/webp",
-  "image/gif",
-  "image/svg+xml",
-  "image/x-icon",
-  "image/vnd.microsoft.icon",
-  "image/avif",
-]);
 
-/** Sniff an image MIME type from magic bytes when a server sends a generic or missing Content-Type. */
+/** Sniff an image MIME type strictly from magic bytes (never trusts Content-Type alone). */
 function sniffImageMime(bytes: Uint8Array): string | undefined {
   if (bytes.length < 4) return undefined;
   // PNG: 89 50 4E 47
@@ -301,6 +290,19 @@ function sniffImageMime(bytes: Uint8Array): string | undefined {
     bytes[11] === 0x50
   )
     return "image/webp";
+  // AVIF: ....ftypavif / ....ftypavis
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70 &&
+    bytes[8] === 0x61 &&
+    bytes[9] === 0x76 &&
+    bytes[10] === 0x69 &&
+    (bytes[11] === 0x66 || bytes[11] === 0x73)
+  )
+    return "image/avif";
   // ICO: 00 00 01 00
   if (bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01 && bytes[3] === 0x00)
     return "image/x-icon";
@@ -310,39 +312,60 @@ function sniffImageMime(bytes: Uint8Array): string | undefined {
   return undefined;
 }
 
-/**
- * Validates fetched icon bytes and encodes them as a `data:image/...;base64,...` URI so the
- * renderer's CSP (`img-src 'self' file: data:`) can display the site's favicon/logo offline and
- * without external network requests.
- */
-export function iconToDataUri(bytes: Uint8Array, contentType?: string): string | undefined {
-  if (!bytes.length || bytes.length > MAX_ICON_BYTES) return undefined;
-  const headerMime = contentType?.split(";")[0]?.trim().toLowerCase();
-  const sniffed = sniffImageMime(bytes);
-  // Prefer magic-byte sniff; fall back to an explicit allowed image/* header (rejecting HTML error pages).
-  const mime =
-    sniffed ?? (headerMime && ALLOWED_IMAGE_MIME.has(headerMime) ? headerMime : undefined);
-  if (!mime) return undefined;
-  const normalized = mime === "image/jpg" ? "image/jpeg" : mime;
-  return `data:${normalized};base64,${Buffer.from(bytes).toString("base64")}`;
+/** Decode a `data:image/...` URI into raw bytes for size and magic-byte validation. */
+function decodeDataImageUri(uri: string): Uint8Array | undefined {
+  const m = /^data:image\/[a-z0-9.+-]+(;[^,]*)?,(.*)$/i.exec(uri);
+  if (!m) return undefined;
+  const params = m[1] ?? "";
+  const body = m[2] ?? "";
+  if (body.length > MAX_ICON_BYTES * 2) return undefined;
+  try {
+    if (/;base64$/i.test(params)) return new Uint8Array(Buffer.from(body, "base64"));
+    return new Uint8Array(Buffer.from(decodeURIComponent(body), "utf8"));
+  } catch {
+    return undefined;
+  }
 }
 
-/** Tries candidate icon URLs in order and returns the first valid `data:image/...` URI. Never throws. */
+/**
+ * Validates fetched icon bytes (size ≤ 256 KB + magic-byte signature) and encodes them as a
+ * `data:image/...;base64,...` URI so the renderer's CSP (`img-src 'self' file: data:`) can display
+ * the site's favicon/logo offline and without external network requests.
+ */
+export function iconToDataUri(bytes: Uint8Array): string | undefined {
+  if (!bytes.length || bytes.length > MAX_ICON_BYTES) return undefined;
+  const mime = sniffImageMime(bytes);
+  if (!mime) return undefined;
+  return `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`;
+}
+
+/**
+ * Tries candidate icon URLs in order within `deadlineMs` (epoch ms, default `Date.now() + 3000`)
+ * and returns the first valid `data:image/...` URI. Never throws.
+ */
 export async function fetchIconDataUri(
   urls: string[],
   fetcher: (url: string, init?: RequestInit) => Promise<Response>,
+  deadlineMs: number = Date.now() + ICON_FETCH_TIMEOUT_MS,
 ): Promise<string | undefined> {
   for (const url of urls) {
     if (!url) continue;
-    if (/^data:image\//i.test(url)) return url;
+    if (/^data:image\//i.test(url)) {
+      const decoded = decodeDataImageUri(url);
+      const validated = decoded ? iconToDataUri(decoded) : undefined;
+      if (validated) return validated;
+      continue;
+    }
     if (!/^https?:\/\//i.test(url)) continue;
+    const remaining = deadlineMs - Date.now();
+    if (remaining <= 0) break;
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), ICON_FETCH_TIMEOUT_MS);
+    const timer = setTimeout(() => ctrl.abort(), Math.min(ICON_FETCH_TIMEOUT_MS, remaining));
     try {
       const resp = await fetcher(url, { signal: ctrl.signal, redirect: "follow" });
       if (!resp.ok) continue;
       const buf = new Uint8Array(await resp.arrayBuffer());
-      const uri = iconToDataUri(buf, resp.headers.get("content-type") ?? undefined);
+      const uri = iconToDataUri(buf);
       if (uri) return uri;
     } catch {
       /* try next candidate */
@@ -370,15 +393,12 @@ function collectIconCandidates(raw: unknown, fallbackIcon?: string): string[] {
 }
 
 /**
- * Real probe (Ticket #89): a hidden, throwaway Chromium view, one load, ~8–10 s timeout, no LLM /
- * API key, no persisted session. Never rejects; a failure is `{ failed: true }`.
+ * Real probe (Ticket #89): a hidden, throwaway Chromium view, one load, ~8–10 s total timeout, no
+ * LLM / API key, no persisted session. Never rejects; a failure is `{ failed: true }`.
  */
 export class ElectronSiteProbe implements SiteProbe {
-  async fetchIcon(url: string): Promise<string | undefined> {
-    return fetchIconDataUri([url], (u, init) => fetch(u, init));
-  }
-
   async probe(url: string): Promise<SiteProbeResult> {
+    const deadline = Date.now() + PROBE_TIMEOUT_MS;
     let win: BrowserWindow | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -410,7 +430,7 @@ export class ElectronSiteProbe implements SiteProbe {
         wc.once("render-process-gone", done);
       });
       const timeout = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, PROBE_TIMEOUT_MS);
+        timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
       });
 
       await Promise.race([
@@ -432,7 +452,11 @@ export class ElectronSiteProbe implements SiteProbe {
         absolutize(c, settledUrl),
       );
       if (candidates.length) {
-        const inlined = await fetchIconDataUri(candidates, (u, init) => wc.session.fetch(u, init));
+        const inlined = await fetchIconDataUri(
+          candidates,
+          (u, init) => wc.session.fetch(u, init),
+          deadline,
+        );
         if (inlined) result.icon = inlined;
         else delete result.icon;
       }

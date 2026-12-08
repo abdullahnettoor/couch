@@ -45,8 +45,6 @@ export interface ProbedSiteConfig {
 export interface SiteProbe {
   /** Single-load deterministic probe of `url`; never rejects. */
   probe(url: string): Promise<SiteProbeResult>;
-  /** Fetch a remote icon URL and inline it as a `data:image/...` URI; never rejects. */
-  fetchIcon?(url: string): Promise<string | undefined>;
 }
 
 /** Default `textSize.targetWidth` for Added Web Apps. */

@@ -84,14 +84,14 @@ export function render(payload: ScreenPayload): void {
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("aria-modal", "true");
     if (payload.addingApp) {
-      dialog.setAttribute("aria-label", "Scanning site");
+      dialog.setAttribute("aria-label", "Adding app");
       const bar = el("div", "add-app-progress");
       bar.append(el("div", "add-app-progress-bar"));
       dialog.append(
-        el("h2", "", "Scanning site…"),
+        el("h2", "", "Adding app…"),
         el("p", "add-app-url", payload.addingApp.url),
         bar,
-        el("p", "add-app-hint", "Checking title, icon, and layout"),
+        el("p", "add-app-hint", "Checking the website…"),
       );
     } else {
       dialog.setAttribute("aria-label", "Add app");
@@ -103,7 +103,7 @@ export function render(payload: ScreenPayload): void {
         event.stopPropagation();
         window.couch.send({ command: "typeCancel" });
       });
-      const submit = el("button", "g-pill focused", "Scan & Add") as HTMLButtonElement;
+      const submit = el("button", "g-pill focused", "Add app") as HTMLButtonElement;
       submit.type = "button";
       submit.addEventListener("click", (event) => {
         event.stopPropagation();
@@ -116,7 +116,7 @@ export function render(payload: ScreenPayload): void {
       });
       dialog.append(
         el("h2", "", "Add app"),
-        el("p", "add-app-hint", "Enter a website address to scan and add to Couch."),
+        el("p", "add-app-hint", "Enter a website address to add to Couch."),
         field,
         actions,
       );
