@@ -174,7 +174,7 @@ import { bitchordDescription } from "../apps/bitchord/bitchord-web.ts";
 import { HOST_CONSOLE_PREFIX } from "./couch-host.ts";
 import { netflixDescription } from "../apps/netflix/netflix-web.ts";
 import { youtubeDescription } from "../apps/youtube/youtube-web.ts";
-import { ElectronWebApp } from "./electron-web-app.ts";
+import { ElectronWebApp, FRAME_SCRIPT_TIMEOUT_MS, runInFrames } from "./electron-web-app.ts";
 import { HIDE_SCROLLBARS_CSS } from "./hide-scrollbars.ts";
 import { KEY_CASES } from "./keyboard-policy.cases.ts";
 
@@ -1018,5 +1018,53 @@ describe("strict blocking (always on; ADR 0003)", () => {
     web.applySite({ ...netflix, refuseDownloads: false });
     expect(fake.held["on:will-download"]).toBeUndefined();
     web.dispose();
+  });
+});
+
+describe("runInFrames (bounded subframe probing)", () => {
+  test("a hanging subframe times out to undefined without blocking a healthy player iframe", async () => {
+    vi.useFakeTimers();
+    try {
+      const main = { url: "https://7movies.mn/movie/1/watch", executeJavaScript: async () => null };
+      const stalled = {
+        url: "https://ads.example/stalled",
+        executeJavaScript: () => new Promise<unknown>(() => {}),
+      };
+      const player = {
+        url: "https://embed.vidrift.net/embed2/play",
+        executeJavaScript: async () => ({ duration: 8850, paused: false, position: 4 }),
+      };
+      const blank = {
+        url: "about:blank",
+        executeJavaScript: vi.fn(async () => ({ shouldNotRun: true })),
+      };
+
+      const pending = runInFrames(
+        main,
+        [main, stalled, player, blank],
+        "probe()",
+        async () => null,
+      );
+      await vi.advanceTimersByTimeAsync(FRAME_SCRIPT_TIMEOUT_MS);
+      const results = await pending;
+
+      expect(blank.executeJavaScript).not.toHaveBeenCalled();
+      expect(results).toEqual([null, undefined, { duration: 8850, paused: false, position: 4 }]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("falls back to main webContents when no frame tree is available, still bounded by timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = runInFrames(null, [], "probe()", () => new Promise<unknown>(() => {}));
+      await vi.advanceTimersByTimeAsync(FRAME_SCRIPT_TIMEOUT_MS);
+      expect(await pending).toEqual([undefined]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
