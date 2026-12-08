@@ -6,6 +6,7 @@ import {
   clipboard,
   components,
   session,
+  webFrameMain,
   type Session,
 } from "electron";
 import type { Confirmation, PromptId, TrackKind } from "../../shared/protocol.ts";
@@ -242,6 +243,14 @@ export class ElectronWebApp implements YouTube {
       if (message === undefined) return;
       if (message.startsWith(HOST_CONSOLE_PREFIX)) return this.#onHostMessage(message, frame);
       this.#onConsole(message);
+    });
+    wc.on("did-frame-finish-load", (_e, isMainFrame, frameProcessId, frameRoutingId) => {
+      // Preload scripts do not run in sandboxed subframes; inject Couch focus into http(s) child iframes (e.g. embedded video players).
+      if (this.#disposed || isMainFrame || !this.#desc.focus) return;
+      const frame = webFrameMain?.fromId?.(frameProcessId, frameRoutingId);
+      if (!frame || !/^https?:/i.test(frame.url ?? "")) return;
+      const fn = pageFocusFunction(this.#desc.focus.selectors, this.#desc.focus.layout);
+      void frame.executeJavaScript(`(${fn})()`).catch(() => {});
     });
     // A new document has none of Couch's volume or output yet.
     wc.on("dom-ready", () => {
@@ -672,9 +681,9 @@ export class ElectronWebApp implements YouTube {
     this.#applyZoom();
     if (!this.#started) return;
     if (desc.focus) {
-      void this.#view.webContents
-        .executeJavaScript(updatePageFocusScript(desc.focus.selectors, desc.focus.layout))
-        .catch(() => {});
+      void this.#runFrames(updatePageFocusScript(desc.focus.selectors, desc.focus.layout)).catch(
+        () => {},
+      );
     }
     if (!prevHideScrollbars && desc.hideScrollbars) {
       void this.#view.webContents.insertCSS(HIDE_SCROLLBARS_CSS).catch(() => {});

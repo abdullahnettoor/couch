@@ -206,6 +206,9 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
     var LAYOUT = ${JSON.stringify(layout)};
     var SHIELD_ID = ${JSON.stringify(SHIELD_ID)};
     var DIRS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+    var isChild = (function () { try { return !!(window.top && window !== window.top); } catch (e) { return true; } })();
+    var frameActive = !isChild;
+    var activeIframe = null, iframeAcked = false, iframeSeq = 0;
     var current = null;
     var ring = null;
     var href = function () { try { return String(location.href); } catch (e) { return ''; } };
@@ -245,12 +248,22 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
       var hit = hitAt(x, y);
       return !!hit && (hit === el || el.contains(hit));
     };
+    var modalShown = function (el) {
+      if (!shown(el)) return false;
+      try {
+        var cs = getComputedStyle(el);
+        if (cs.pointerEvents === 'none') return false;
+        if (cs.opacity !== '' && cs.opacity !== undefined && parseFloat(cs.opacity) < 0.05) return false;
+        if (hiddenByAncestorOpacity(el)) return false;
+      } catch (e) {}
+      return true;
+    };
     // The topmost modal on screen, or null: a top-layer dialog if any; else the one painted over the most
     // of a few points of its own box (a z-index only counts within its stacking context); else the last in the page.
     var scopeEl = function () {
       try {
         var found = document.querySelectorAll(MODALS), live = [];
-        for (var j = 0; j < found.length; j++) if (shown(found[j])) live.push(found[j]);
+        for (var j = 0; j < found.length; j++) if (modalShown(found[j])) live.push(found[j]);
         if (!live.length) return null;
         var topLayer = null;
         for (var t = 0; t < live.length; t++) {
@@ -327,12 +340,22 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
       } catch (e) {}
       return false;
     };
+    var hiddenByAncestorOpacity = function (el) {
+      try {
+        for (var p = el.parentElement; p && p.nodeType === 1; p = p.parentElement) {
+          var op = getComputedStyle(p).opacity;
+          if (op !== '' && op !== undefined && parseFloat(op) < 0.05) return true;
+        }
+      } catch (e) {}
+      return false;
+    };
     var usable = function (el, scope) {
       try {
         if (el.disabled || el.hasAttribute('disabled') || el.getAttribute && el.getAttribute('aria-disabled') === 'true') return null;
         if (innerDuplicate(el)) return null;
         var r = shown(el);
         if (!r) return null;
+        if (hiddenByAncestorOpacity(el)) return null;
         // Never a box that is most of the screen: a highlight on it would cover the page.
         if ((r.right - r.left) * (r.bottom - r.top) > 0.5 * innerWidth * innerHeight) return null;
         if (matchesAny(el, LAYOUT.ignore)) return null;
@@ -506,7 +529,7 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
         }
         var el = ensureRing();
         if (!el) return;
-        if (inFullscreen()) { el.style.display = 'none'; return; }
+        if (!frameActive || activeIframe || inFullscreen()) { el.style.display = 'none'; return; }
         if (!r) { el.style.display = 'none'; return; }
         if (!barOn) lastRect = r;
         if (!barOn && LAYOUT.clipRing) r = visiblePart(r, current);
@@ -602,18 +625,28 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
     };
     var ensure = function () {
       try {
+        if (!frameActive) { draw(); return; }
+        if (activeIframe) {
+          if (!shown(activeIframe) || (scopeEl() && !scopeEl().contains(activeIframe))) {
+            try { activeIframe.contentWindow.postMessage({ __couchFocus: 'blur' }, '*'); } catch (e) {}
+            activeIframe = null;
+          } else {
+            draw();
+            return;
+          }
+        }
         if (barOn) { barTick(); if (barOn) return; }
         if (noRing()) { current = null; lost = null; draw(); return; }
         var modal = scopeEl();
         var top = layers.length ? layers[layers.length - 1].modal : null;
         var layersChanged = false;
-        if (modal !== top || layers.some(function (l) { return !shown(l.modal); })) {
+        if (modal !== top || layers.some(function (l) { return !modalShown(l.modal); })) {
           layersChanged = true;
           lost = null;
           // Modals closed: go back to what was held when the lowest of them opened, if it is still there.
           var restore = null, kept = [];
           for (var n = 0; n < layers.length; n++) {
-            if (shown(layers[n].modal)) kept.push(layers[n]);
+            if (modalShown(layers[n].modal)) kept.push(layers[n]);
             else if (!restore && layers[n].opener) restore = layers[n];
           }
           layers = kept;
@@ -940,8 +973,108 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
       }
       return through(page);
     };
-    var move = function (dir, afterPaging) {
+    // Generic video controls wake-up (for Added Web Apps & embedded players without a bespoke layout.playerBar):
+    // moves a synthetic pointer over the player so auto-hidden controls become visible while navigating, then lets them fade after 5 s idle.
+    var videoMoves = 0, videoIdle = 0, videoPumping = false, videoAwake = false;
+    var hasVideo = function () {
+      try {
+        var vs = document.querySelectorAll('video');
+        for (var i = 0; i < vs.length; i++) {
+          var r = shown(vs[i]);
+          if (r && (r.right - r.left) >= 200 && (r.bottom - r.top) >= 120) return true;
+        }
+      } catch (e) {}
+      return false;
+    };
+    var wakeVideo = function () {
+      if (BAR || !hasVideo()) return false;
+      videoAwake = true;
+      try { wakePointer(++videoMoves); } catch (e) {}
+      var token = ++videoIdle;
+      setTimeout(function () {
+        if (token === videoIdle) { videoAwake = false; draw(); }
+      }, 5000);
+      if (!videoPumping) {
+        videoPumping = true;
+        var again = function () {
+          setTimeout(function () {
+            if (!videoAwake || !frameActive || !hasVideo()) { videoPumping = false; return; }
+            try { wakePointer(++videoMoves); } catch (e) {}
+            again();
+          }, 1000);
+        };
+        again();
+      }
+      return true;
+    };
+    // Cross-frame focus handoff: when no control lies in the requested direction in the main frame,
+    // step into a visible child iframe (e.g. an embedded video player) via postMessage.
+    var childFrames = function () {
+      var out = [];
+      if (isChild) return out;
+      try {
+        var scope = scopeEl();
+        var all = document.querySelectorAll('iframe');
+        for (var i = 0; i < all.length; i++) {
+          var f = all[i];
+          if (scope && !scope.contains(f)) continue;
+          var r = shown(f);
+          if (!r || (r.right - r.left) < 200 || (r.bottom - r.top) < 120) continue;
+          if (hiddenByAncestorOpacity(f)) continue;
+          out.push({ el: f, rect: r });
+        }
+      } catch (e) {}
+      return out;
+    };
+    var pickIframe = function (from, dir) {
+      var frames = childFrames();
+      if (!frames.length) return null;
+      if (!from) return frames[0];
+      for (var i = 0; i < frames.length; i++) {
+        var r = frames[i].rect;
+        if (dir === 'down' && r.bottom > from.bottom + 20) return frames[i];
+        if (dir === 'up' && r.top < from.top - 20) return frames[i];
+        if (dir === 'right' && r.right > from.right + 20) return frames[i];
+        if (dir === 'left' && r.left < from.left - 20) return frames[i];
+      }
+      return null;
+    };
+    var enterIframe = function (frame, dir, from) {
+      try {
+        if (!frame || !frame.el || !frame.el.contentWindow) return false;
+        activeIframe = frame.el;
+        iframeAcked = false;
+        var seq = ++iframeSeq;
+        draw();
+        var ir = frame.rect;
+        var localFrom = from ? {
+          left: from.left - ir.left,
+          top: from.top - ir.top,
+          right: from.right - ir.left,
+          bottom: from.bottom - ir.top,
+        } : null;
+        frame.el.contentWindow.postMessage({ __couchFocus: 'enter', dir: dir, fromRect: localFrom }, '*');
+        // If the iframe doesn't run Couch focus (ad/blank frame, WebKit subframe), restore main-frame focus instead of trapping it.
+        setTimeout(function () {
+          if (seq === iframeSeq && activeIframe === frame.el && !iframeAcked) {
+            activeIframe = null;
+            ensure();
+          }
+        }, ${REFIND_WAIT_MS});
+        return true;
+      } catch (e) { activeIframe = null; return false; }
+    };
+    var blurIframe = function () {
+      if (!activeIframe) return;
+      var prev = activeIframe;
+      activeIframe = null;
+      iframeAcked = false;
+      iframeSeq++;
+      try { prev.contentWindow.postMessage({ __couchFocus: 'blur' }, '*'); } catch (e) {}
+    };
+    var move = function (dir, afterPaging, retried) {
       leaveEarlyDock();
+      var woke = wakeVideo();
       var list = candidates();
       var from = current && usable(current) ? rectOf(current) : (lost && lost.rect ? lost.rect : null);
       // The household scrolled the held control off screen: start again from what is on screen (nearest the middle), instead of scrolling back to it.
@@ -983,14 +1116,27 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
         // Only if the row really moved: the card must lie past the old one in the direction asked.
         if (i >= 0 && heldRect && (dir === 'right' ? list[i].rect.left <= heldRect.left : list[i].rect.left >= heldRect.left)) i = -1;
       } else i = pickIn(from, list, dir);
-            if (i < 0) {
+      if (i < 0) {
         if (row && sideways && !paging && !afterPaging) {
           var handle = row.querySelector(dir === 'right' ? LAYOUT.rows.next : LAYOUT.rows.prev);
           if (handle && shown(handle)) {
             paging = true;
             handle.click();
             setTimeout(function () { paging = false; try { move(dir, true); } catch (e) {} }, 750);
+            return;
           }
+        }
+        if (woke && !retried) {
+          setTimeout(function () {
+            try { if (frameActive) move(dir, false, true); } catch (e) {}
+          }, 150);
+          return;
+        }
+        if (!isChild) {
+          var targetFrame = pickIframe(from, dir);
+          if (targetFrame && enterIframe(targetFrame, dir, from)) return;
+        } else {
+          try { window.parent.postMessage({ __couchFocus: 'leave', dir: dir }, '*'); } catch (e) {}
         }
         return;
       }
@@ -1013,15 +1159,31 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
       draw();
     };
     var act = function (key, dir) {
+      if (!isChild && activeIframe) {
+        if (shown(activeIframe) && (!scopeEl() || scopeEl().contains(activeIframe))) {
+          try { activeIframe.contentWindow.postMessage({ __couchFocus: 'key', key: key, dir: dir || null }, '*'); return; } catch (e) {}
+        }
+        blurIframe();
+      }
+      if (isChild && !frameActive) {
+        frameActive = true;
+        try { window.parent.postMessage({ __couchFocus: 'claim' }, '*'); } catch (e) {}
+      }
       replaceStart();
       if (dir) return move(dir);
+      var woke = wakeVideo();
       if (!current && lost) {
         // The held control was replaced a moment ago: OK looks for it now, and otherwise the wait is over.
         var back = refind(lost.key, true);
         if (back) { current = back; heldKey = keyOf(back); lost = null; draw(); }
         else { lost.expired = true; ensure(); return; }
       }
-      if (!current || !usable(current)) { current = null; ensure(); return; }
+      if (!current || !usable(current)) {
+        current = null;
+        ensure();
+        if (woke && !current) setTimeout(function () { try { if (frameActive) ensure(); } catch (e) {} }, 150);
+        return;
+      }
       if (editable(current)) current.focus(); else current.click();
     };
     // Under a native view this script lives in an isolated world and cannot see the page's own preventDefault; the page world leaves the event's time on the root element instead.
@@ -1055,7 +1217,7 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
           // A modal opening or closing changes only the query (/browse to /browse?jbv=): the page is the same. Another path is a new page.
           var moved = pathOf(href()) !== pathOf(lastHref);
           lastHref = href();
-          if (moved) { current = null; layers = []; displaced = null; lost = null; if (LAYOUT.startFirst) landed = false; }
+          if (moved) { blurIframe(); current = null; layers = []; displaced = null; lost = null; if (LAYOUT.startFirst) landed = false; }
         }
         ensure();
       } catch (e) {}
@@ -1063,6 +1225,7 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
     // A search of Couch's own: the page is the same (a /search stays /search), but the highlight starts over, on the first result.
     window.__couchResetFocus = function () {
       try {
+        blurIframe();
         current = null; layers = []; displaced = null; lost = null; pending = null; strayed = null; heldKey = null; lastRect = null;
         if (LAYOUT.startFirst) landed = false;
         if (barOn) barOff();
@@ -1159,6 +1322,7 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
     addEventListener('click', function (e) {
       try {
         if (!e.isTrusted || barOn || noRing()) return;
+        if (!isChild && activeIframe) blurIframe();
         var el = e.target && e.target.closest ? e.target.closest(SELECTOR) : null;
         if (!el || el === current || !usable(el)) return;
         current = el; heldKey = keyOf(el); lost = null; displaced = null; pending = null; strayed = null; landed = true;
@@ -1180,6 +1344,101 @@ export function pageFocusFunction(extraSelectors: string[] = [], layout: FocusLa
     addEventListener('webkitfullscreenchange', onFullscreenChange, true);
     addEventListener('mozfullscreenchange', onFullscreenChange, true);
     addEventListener('MSFullscreenChange', onFullscreenChange, true);
+    addEventListener('message', function (e) {
+      try {
+        var msg = e && e.data;
+        if (!msg || typeof msg !== 'object' || !msg.__couchFocus) return;
+        var kind = msg.__couchFocus;
+        if (isChild) {
+          if (e.source !== window.parent) return;
+          if (kind === 'blur') {
+            frameActive = false;
+            videoAwake = false;
+            draw();
+            return;
+          }
+          if (kind === 'key') {
+            frameActive = true;
+            act(msg.key, msg.dir || null);
+            return;
+          }
+          if (kind === 'enter') {
+            frameActive = true;
+            try { window.parent.postMessage({ __couchFocus: 'entered' }, '*'); } catch (err) {}
+            var woke = wakeVideo();
+            var tryEnter = function (canRetry) {
+              if (!frameActive) return;
+              var list = candidates();
+              if (!list.length) {
+                if (canRetry && woke) {
+                  setTimeout(function () { try { tryEnter(false); } catch (err) {} }, 150);
+                  return;
+                }
+                frameActive = false;
+                draw();
+                try { window.parent.postMessage({ __couchFocus: 'empty', dir: msg.dir }, '*'); } catch (err) {}
+                return;
+              }
+              var rects = list.map(function (c) { return c.rect; });
+              var idx = msg.fromRect ? pick(msg.fromRect, rects, msg.dir || 'down', view()) : -1;
+              if (idx < 0) idx = pick(null, rects, msg.dir || 'down', view());
+              if (idx < 0) idx = 0;
+              land(list[idx].el, false);
+            };
+            tryEnter(true);
+          }
+          return;
+        }
+        if (kind === 'entered') {
+          if (activeIframe && e.source === activeIframe.contentWindow) iframeAcked = true;
+          return;
+        }
+        if (kind === 'empty') {
+          if (activeIframe && e.source === activeIframe.contentWindow) {
+            activeIframe = null;
+            iframeAcked = false;
+            ensure();
+          }
+          return;
+        }
+        if (kind === 'claim') {
+          var frames = childFrames();
+          for (var fi = 0; fi < frames.length; fi++) {
+            if (frames[fi].el.contentWindow === e.source) {
+              if (activeIframe && activeIframe !== frames[fi].el) blurIframe();
+              activeIframe = frames[fi].el;
+              iframeAcked = true;
+              draw();
+              return;
+            }
+          }
+          return;
+        }
+        if (kind === 'leave') {
+          if (!activeIframe || e.source !== activeIframe.contentWindow) return;
+          var ir = shown(activeIframe);
+          var list = candidates();
+          var dir = msg.dir;
+          var matches = [];
+          if (ir && list.length) {
+            for (var li = 0; li < list.length; li++) {
+              var cr = list[li].rect;
+              var match =
+                (dir === 'up' && cr.top < ir.top + 100) ||
+                (dir === 'down' && cr.bottom > ir.bottom - 100) ||
+                (dir === 'left' && cr.left < ir.left + 100) ||
+                (dir === 'right' && cr.right > ir.right - 100);
+              if (match) matches.push(list[li]);
+            }
+          }
+          if (!matches.length) return;
+          var exitIdx = pick(null, matches.map(function (c) { return c.rect; }), dir || 'up', view());
+          var exitTarget = matches[exitIdx >= 0 ? exitIdx : 0].el;
+          blurIframe();
+          land(exitTarget, false);
+        }
+      } catch (err) {}
+    }, false);
     addEventListener('popstate', changed, true);
     addEventListener('hashchange', changed, true);
     addEventListener('load', changed, true);
