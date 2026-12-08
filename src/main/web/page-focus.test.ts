@@ -66,10 +66,22 @@ class El {
   /** Paint order: the higher layer is on top where they overlap. */
   layer = 0;
   zIndex = "auto";
+  opacity = "1";
+  pointerEvents = "auto";
+  nodeType = 1;
+  contentWindow: any = null;
+  events: string[] = [];
   constructor(name: string, rect: Box, tagName = "BUTTON") {
     this.name = name;
     this.rect = rect;
     this.tagName = tagName;
+  }
+  get parentElement() {
+    return this.parent;
+  }
+  dispatchEvent(e: { type: string }) {
+    this.events.push(e.type);
+    return true;
   }
   contains(other: El): boolean {
     for (let e: El | null = other; e; e = e.parent) if (e === this) return true;
@@ -132,9 +144,15 @@ function setup(
         this.attrs.delete(n);
       },
     },
-    // The modal selector finds modals; any other selector finds the controls.
+    // The modal selector finds modals; video/iframe selectors match by tag; any other selector finds controls.
     querySelectorAll: (sel: string) =>
-      els.filter((e) => e.connected && (/dialog|modal/.test(sel) ? e.modal : !e.modal && !e.plain)),
+      els.filter((e) => {
+        if (!e.connected) return false;
+        if (sel === "video") return e.tagName === "VIDEO";
+        if (sel === "iframe") return e.tagName === "IFRAME";
+        if (/dialog|modal/.test(sel)) return e.modal;
+        return !e.modal && !e.plain && e.tagName !== "VIDEO" && e.tagName !== "IFRAME";
+      }),
     // Hit-testing as the browser does it: a live shield (full viewport, pointer events on) is topmost.
     elementsFromPoint: (x: number, y: number) => {
       const hits: any[] = els
@@ -158,7 +176,13 @@ function setup(
     href,
     width: 1000,
     height: 800,
-    getComputedStyle: (e: El) => ({ visibility: "visible", display: "block", zIndex: e.zIndex }),
+    getComputedStyle: (e: El) => ({
+      visibility: "visible",
+      display: "block",
+      zIndex: e.zIndex,
+      opacity: e.opacity,
+      pointerEvents: e.pointerEvents,
+    }),
   });
   return { ...run, doc };
 }
@@ -588,6 +612,75 @@ describe("page focus script", () => {
   test("other keys are untouched", () => {
     const { key } = setup(mk());
     expect(key("a").defaultPrevented).toBe(false);
+  });
+
+  describe("video controls wake-up and cross-frame focus", () => {
+    test("a closed role=dialog with opacity 0 and pointer-events none does not trap focus", () => {
+      const hiddenDialog = new El("closed-sheet", box(300, 300, 300, 60), "DIV");
+      hiddenDialog.modal = true;
+      hiddenDialog.opacity = "0";
+      hiddenDialog.pointerEvents = "none";
+      const play = new El("play", box(40, 700, 44, 44));
+      const { ring, key } = setup([hiddenDialog, play]);
+      expect(ring.style.display).toBe("block");
+      key("Enter");
+      expect(play.clicks).toBe(1);
+    });
+
+    test("pressing an arrow key on a page with a playing video wakes auto-hidden controls", () => {
+      const bar = new El("bar", box(0, 680, 1000, 120), "DIV");
+      bar.plain = true;
+      bar.opacity = "0";
+      const play = new El("play", box(40, 700, 44, 44));
+      play.parent = bar;
+      const video = new El("video", box(0, 0, 1000, 800), "VIDEO");
+      video.dispatchEvent = (e: { type: string }) => {
+        video.events.push(e.type);
+        if (e.type === "mousemove") bar.opacity = "1";
+        return true;
+      };
+      const { ring, key } = setup([video, bar, play]);
+      expect(ring.style.display).toBe("none");
+      key("ArrowDown");
+      expect(video.events).toContain("mousemove");
+      expect(ring.style.display).toBe("block");
+      key("Enter");
+      expect(play.clicks).toBe(1);
+    });
+
+    test("stepping past main-frame controls enters a child iframe, forwards keys, and returns on leave", () => {
+      const topBtn = new El("servers", box(450, 20, 120, 36));
+      topBtn.layer = 1;
+      const iframe = new El("player-frame", box(0, 0, 1000, 800), "IFRAME");
+      const posted: any[] = [];
+      iframe.contentWindow = {
+        postMessage: (msg: any) => posted.push(msg),
+      };
+      const { ring, key, fire } = setup([topBtn, iframe]);
+      expect(ring.style.display).toBe("block");
+
+      key("ArrowDown");
+      expect(ring.style.display).toBe("none");
+      expect(posted[0]).toMatchObject({ __couchFocus: "enter", dir: "down" });
+
+      key("ArrowRight");
+      expect(posted[1]).toEqual({ __couchFocus: "key", key: "ArrowRight", dir: "right" });
+
+      // Leaving downward when no main-frame control sits below keeps focus inside the iframe.
+      fire("message", null, {
+        data: { __couchFocus: "leave", dir: "down" },
+        source: iframe.contentWindow,
+      });
+      expect(ring.style.display).toBe("none");
+
+      // Leaving upward returns focus to the top main-frame button and blurs the iframe.
+      fire("message", null, {
+        data: { __couchFocus: "leave", dir: "up" },
+        source: iframe.contentWindow,
+      });
+      expect(posted.at(-1)).toEqual({ __couchFocus: "blur" });
+      expect(ring.style.display).toBe("block");
+    });
   });
 });
 
