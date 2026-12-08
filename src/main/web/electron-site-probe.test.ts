@@ -153,6 +153,33 @@ describe("iconToDataUri & fetchIconDataUri", () => {
     expect(seen).toEqual([]);
   });
 
+  test("fetchIconDataUri rejects oversized Content-Length and aborts oversized streams without buffering", async () => {
+    let pulled = 0;
+    const hugeStream = () =>
+      new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pulled++;
+            controller.enqueue(new Uint8Array(64 * 1024));
+          },
+        },
+        { highWaterMark: 0 },
+      );
+    const fetcher = async (url: string): Promise<Response> => {
+      if (url.endsWith("declared.png")) {
+        return new Response(hugeStream(), {
+          status: 200,
+          headers: { "content-length": String(512 * 1024) },
+        });
+      }
+      return new Response(hugeStream(), { status: 200 });
+    };
+    expect(await fetchIconDataUri(["https://x.example/declared.png"], fetcher)).toBeUndefined();
+    expect(pulled).toBe(0);
+    expect(await fetchIconDataUri(["https://x.example/streamed.png"], fetcher)).toBeUndefined();
+    expect(pulled).toBeLessThanOrEqual(6);
+  });
+
   test("fetchIconDataUri falls through 404/HTML candidates to the next valid image", async () => {
     const seen: string[] = [];
     const fetcher = async (url: string): Promise<Response> => {

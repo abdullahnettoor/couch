@@ -192,4 +192,32 @@ describe("settled home origin after loading", () => {
     const persisted = readAddedWebApps(store)[0]!;
     expect(new URL(persisted.url).origin).toBe("https://cdn-stream.example.org");
   });
+
+  test("commands and concurrent add calls are blocked while Add app is probing", async () => {
+    let release!: () => void;
+    const probe = new FakeSiteProbe();
+    probe.probe = async (url: string) => {
+      probe.asked.push(url);
+      await new Promise<void>((r) => (release = r));
+      return { title: "Slow Site" };
+    };
+    const { phone } = await start(probe);
+    await addApp(phone, "https://slow.example/");
+
+    expect(h.screen.last.addingApp).toEqual({ url: "https://slow.example/" });
+    expect(h.screen.last.state.view).toBe("settingsApps");
+
+    // Back and OK do not leave the view or start a second concurrent probe while probing
+    phone.send("back");
+    phone.send("ok");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(h.screen.last.state.view).toBe("settingsApps");
+    expect(h.screen.last.addingApp).toEqual({ url: "https://slow.example/" });
+    expect(probe.asked).toEqual(["https://slow.example/"]);
+
+    release();
+    await phone.settle();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(h.screen.last.addingApp).toBeUndefined();
+  });
 });

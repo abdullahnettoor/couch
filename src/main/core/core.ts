@@ -1443,6 +1443,7 @@ export class Core {
     }
     if (command.command === "showControls" && !this.#state.player) return;
     if (this.#confirmCommand(command)) return;
+    if (this.#addingApp) return;
     if (command.command === "focusAt") return this.#focusAt(command.args?.r, command.args?.c);
     if (this.#typingKeys(command, from)) return;
     if (this.#state.player && this.#player.command(command)) {
@@ -2064,7 +2065,7 @@ export class Core {
    * the site at all still saves with Chromium defaults. Returns undefined when the URL can't be saved.
    */
   async addAddedWebApp(rawUrl: string, label?: string): Promise<AddedWebAppRecord | undefined> {
-    if (!this.canAddApps()) return undefined;
+    if (!this.canAddApps() || this.#addingApp) return undefined;
     const url = normalizeAddedWebAppUrl(rawUrl);
     if (!url) return undefined;
     const store = this.#ports.store;
@@ -2138,6 +2139,7 @@ export class Core {
     // Never clobber persisted config (search, focus, text size, icon, home URL) on a failed or gated scan.
     if (probe.failed || probe.gated) {
       this.#toast(`Couldn't re-scan ${record.label}`);
+      this.#emit();
       return false;
     }
 

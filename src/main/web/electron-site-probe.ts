@@ -48,13 +48,14 @@ export const PROBE_SCRIPT = `(async function () {
         if (candidates.indexOf(abs) === -1) candidates.push(abs);
       } catch (e) {}
     }
-    var touchIcons = Array.prototype.slice.call(document.querySelectorAll('link[rel~="apple-touch-icon"]'));
-    touchIcons.sort(function (a, b) { return iconSize({ sizes: b.getAttribute("sizes") }) - iconSize({ sizes: a.getAttribute("sizes") }); });
-    for (var ti = 0; ti < touchIcons.length; ti++) addIcon(touchIcons[ti].href || touchIcons[ti].getAttribute("href"));
+    function addLinks(selector) {
+      var links = Array.prototype.slice.call(document.querySelectorAll(selector));
+      links.sort(function (a, b) { return iconSize({ sizes: b.getAttribute("sizes") }) - iconSize({ sizes: a.getAttribute("sizes") }); });
+      for (var k = 0; k < links.length; k++) addIcon(links[k].href || links[k].getAttribute("href"));
+    }
+    addLinks('link[rel~="apple-touch-icon"]');
     addIcon(out.manifestIcon);
-    var linkIcons = Array.prototype.slice.call(document.querySelectorAll('link[rel~="icon"], link[rel="shortcut icon"]'));
-    linkIcons.sort(function (a, b) { return iconSize({ sizes: b.getAttribute("sizes") }) - iconSize({ sizes: a.getAttribute("sizes") }); });
-    for (var li = 0; li < linkIcons.length; li++) addIcon(linkIcons[li].href || linkIcons[li].getAttribute("href"));
+    addLinks('link[rel~="icon"], link[rel="shortcut icon"]');
     addIcon("/favicon.ico");
     if (candidates.length) {
       out.icons = candidates.slice(0, 6);
@@ -339,6 +340,51 @@ export function iconToDataUri(bytes: Uint8Array): string | undefined {
   return `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`;
 }
 
+/** Reads at most `maxBytes` from a Response without buffering oversized bodies in memory. */
+async function readBoundedBytes(resp: Response, maxBytes: number): Promise<Uint8Array | undefined> {
+  const lengthHeader = resp.headers.get("content-length");
+  if (lengthHeader !== null) {
+    const declared = Number(lengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      try {
+        await resp.body?.cancel();
+      } catch {
+        /* best effort */
+      }
+      return undefined;
+    }
+  }
+  if (!resp.body) {
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    return buf.length <= maxBytes ? buf : undefined;
+  }
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
 /**
  * Tries candidate icon URLs in order within `deadlineMs` (epoch ms, default `Date.now() + 3000`)
  * and returns the first valid `data:image/...` URI. Never throws.
@@ -364,8 +410,8 @@ export async function fetchIconDataUri(
     try {
       const resp = await fetcher(url, { signal: ctrl.signal, redirect: "follow" });
       if (!resp.ok) continue;
-      const buf = new Uint8Array(await resp.arrayBuffer());
-      const uri = iconToDataUri(buf);
+      const buf = await readBoundedBytes(resp, MAX_ICON_BYTES);
+      const uri = buf ? iconToDataUri(buf) : undefined;
       if (uri) return uri;
     } catch {
       /* try next candidate */
@@ -445,7 +491,19 @@ export class ElectronSiteProbe implements SiteProbe {
         timeout,
       ]);
 
-      const raw = await wc.executeJavaScript(PROBE_SCRIPT).catch(() => undefined);
+      const scriptRemaining = deadline - Date.now();
+      let scriptTimer: ReturnType<typeof setTimeout> | undefined;
+      const raw =
+        scriptRemaining > 0
+          ? await Promise.race([
+              wc.executeJavaScript(PROBE_SCRIPT).catch(() => undefined),
+              new Promise<undefined>((resolve) => {
+                scriptTimer = setTimeout(() => resolve(undefined), scriptRemaining);
+              }),
+            ]).finally(() => {
+              if (scriptTimer) clearTimeout(scriptTimer);
+            })
+          : undefined;
       const settledUrl = wc.getURL();
       const result = readSiteProbeResult(raw, settledUrl);
       const candidates = collectIconCandidates(raw, result.icon).map((c) =>

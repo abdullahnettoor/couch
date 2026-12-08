@@ -103,7 +103,7 @@ export function render(payload: ScreenPayload): void {
         event.stopPropagation();
         window.couch.send({ command: "typeCancel" });
       });
-      const submit = el("button", "g-pill focused", "Add app") as HTMLButtonElement;
+      const submit = el("button", "g-pill add-app-submit", "Add app") as HTMLButtonElement;
       submit.type = "button";
       submit.addEventListener("click", (event) => {
         event.stopPropagation();
