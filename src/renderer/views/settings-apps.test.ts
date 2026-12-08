@@ -50,6 +50,22 @@ describe("Settings → Apps", () => {
     expect(all[2]!.querySelector(".g-switch")).toBeNull();
   });
 
+  test("Add app mounts the on-screen URL input instead of showing an empty row", () => {
+    draw(
+      payload("add-app", {
+        grid: [
+          { id: "settings-app:youtube", label: "YouTube", r: 0, c: 0 },
+          { id: "settings-app:bitchord", label: "BitChord", r: 1, c: 0 },
+          { id: "add-app", label: "Add app", r: 2, c: 0 },
+          { id: "text-size", label: "Text size: Larger", r: 3, c: 0 },
+        ],
+        screenTyping: "appUrl",
+      }),
+    );
+    const add = rows().find((r) => r.dataset.id === "add-app")!;
+    expect(add.querySelector(".typing-slot")).not.toBeNull();
+  });
+
   test("the row shows focus when the core focuses it", () => {
     draw(payload("text-size"));
     const focused = rows().filter((r) => r.classList.contains("focused"));
