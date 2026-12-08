@@ -1056,6 +1056,57 @@ describe("runInFrames (bounded subframe probing)", () => {
     }
   });
 
+  test("fast frames clear timers immediately, and sync throws / rejections do not abort siblings", async () => {
+    vi.useFakeTimers();
+    try {
+      const main = { url: "https://7movies.mn/", executeJavaScript: async () => null };
+      const destroyed = {
+        url: "https://gone.example/",
+        executeJavaScript: () => {
+          throw new Error("frame disposed");
+        },
+      };
+      const rejecting = {
+        url: "https://err.example/",
+        executeJavaScript: async () => {
+          throw new Error("script failed");
+        },
+      };
+      const srcdoc = {
+        url: "about:srcdoc",
+        executeJavaScript: async () => ({ duration: 120, paused: false, position: 5 }),
+      };
+      const blob = {
+        url: "blob:https://player.example/123",
+        executeJavaScript: async () => ({ ok: true }),
+      };
+      const jsFrame = {
+        url: "javascript:void(0)",
+        executeJavaScript: vi.fn(async () => ({ bad: true })),
+      };
+
+      const results = await runInFrames(
+        main,
+        [main, destroyed, rejecting, srcdoc, blob, jsFrame],
+        "probe()",
+        async () => null,
+      );
+
+      expect(jsFrame.executeJavaScript).not.toHaveBeenCalled();
+      expect(results).toEqual([
+        null,
+        undefined,
+        undefined,
+        { duration: 120, paused: false, position: 5 },
+        { ok: true },
+      ]);
+      // All timers cleared immediately without advancing fake timers.
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("falls back to main webContents when no frame tree is available, still bounded by timeout", async () => {
     vi.useFakeTimers();
     try {

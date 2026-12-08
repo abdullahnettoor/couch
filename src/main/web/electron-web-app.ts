@@ -734,9 +734,16 @@ export interface FrameTarget {
   executeJavaScript(script: string): Promise<unknown>;
 }
 
+/** Returns true for child frames that cannot hold a real player (blank, empty, or javascript: URLs). */
+function isInertFrameUrl(url: string | undefined): boolean {
+  if (url === undefined) return false;
+  return url === "" || /^about:blank(?:[?#]|$)/i.test(url) || /^javascript:/i.test(url);
+}
+
 /**
- * Runs `script` in `main` and every `http(s):` child frame, each bounded by `timeoutMs`. A throwing
- * or hanging subframe resolves to `undefined` without blocking healthy sibling frames.
+ * Runs `script` in `main` and every non-inert child frame, each bounded by `timeoutMs`. A
+ * synchronously throwing, rejecting, or hanging subframe resolves to `undefined` without blocking
+ * healthy sibling frames or leaking timers.
  */
 export function runInFrames(
   main: FrameTarget | null | undefined,
@@ -746,9 +753,15 @@ export function runInFrames(
   timeoutMs = FRAME_SCRIPT_TIMEOUT_MS,
 ): Promise<unknown[]> {
   const runBounded = (exec: () => Promise<unknown>): Promise<unknown> => {
+    let raw: Promise<unknown>;
+    try {
+      raw = exec();
+    } catch {
+      return Promise.resolve(undefined);
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     return Promise.race([
-      exec().catch(() => undefined),
+      raw.catch(() => undefined),
       new Promise<undefined>((resolve) => {
         timer = setTimeout(() => resolve(undefined), timeoutMs);
       }),
@@ -757,7 +770,7 @@ export function runInFrames(
     });
   };
   if (!main || frames.length === 0) return runBounded(fallback).then((r) => [r]);
-  const targets = frames.filter((f) => f === main || /^https?:/i.test(f.url ?? ""));
+  const targets = frames.filter((f) => f === main || !isInertFrameUrl(f.url));
   return Promise.all(targets.map((frame) => runBounded(() => frame.executeJavaScript(script))));
 }
 
